@@ -32,6 +32,11 @@ func TestPageTemplateRendersTabs(t *testing.T) {
 		`id="whisperSlang"`,
 		`id="partySlang"`,
 		`id="saySlang"`,
+		`id="whisperRules"`,
+		`id="partyRules"`,
+		`id="sayRules"`,
+		`id="sayBeliefs"`,
+		`id="sayBeliefsDefault"`,
 		`id="sayReplyChance"`,
 		`id="partyReplyChance"`,
 		`id="whisperReplyChance"`,
@@ -49,6 +54,14 @@ func TestPageTemplateRendersTabs(t *testing.T) {
 		`id="sayPersonality"`,
 		`id="sayEducation"`,
 		`id="sayCharacteristics"`,
+		// The Rules boxes must be read and restored by the shared style helpers;
+		// otherwise they would show stale values and never reach config.json.
+		`rules: $(mode + 'Rules').value`,
+		`$(mode + 'Rules').value = m.rules || ''`,
+		// Same for the say-only Beliefs box, which must stay absent on the other tabs.
+		`s.beliefs = beliefs.value`,
+		`beliefs.value = m.beliefs || ''`,
+		`def.textContent = (opts.beliefs || {})[mode] || ''`,
 		`value="deepseek"`,
 	} {
 		if !strings.Contains(page, want) {

@@ -26,8 +26,10 @@ type Result struct {
 
 // Decide asks the LLM with the given persona coach and returns the line to speak.
 // coach must be one of CoachWhisper, CoachParty or CoachSay — normal addon chat must
-// not use this path. maxWords > 0 adds a per-turn word budget (the bridge picks it)
-// and hard-clips the reply to it; profile is the player's "Myself" reference material.
+// not use this path. maxWords > 0 adds a per-turn word target to the prompt (the
+// bridge picks it); it is a soft rule for the model, not a client-side cut, so a
+// reply that runs slightly long is returned whole instead of chopped mid-sentence.
+// profile is the player's "Myself" reference material.
 // An empty Text means there was nothing usable to say, and the caller stays quiet.
 func Decide(ctx context.Context, client Chatter, coach protocol.Coach, incoming, gameCtx string, history []llm.Message, maxWords int, style protocol.Style, profile protocol.Profile) (Result, error) {
 	switch coach {
@@ -39,6 +41,8 @@ func Decide(ctx context.Context, client Chatter, coach protocol.Coach, incoming,
 	if err != nil {
 		return Result{}, err
 	}
-	text := protocol.ClipWords(protocol.ReplyText(raw, 200), maxWords)
+	// 200 runes is a runaway-output guard (a /say line is capped at 255 characters
+	// anyway), not a word budget: normal persona lines never come near it.
+	text := protocol.ReplyText(raw, 200)
 	return Result{Text: text, Raw: raw, Coach: coach}, nil
 }

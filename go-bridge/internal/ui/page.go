@@ -198,7 +198,12 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!DOCTYPE html>
             <input name="whisperMaxWords" id="whisperMaxWords" type="number" min="1" max="100"/>
           </label>
         </div>
-        <p class="hint">Each reply picks a random length between min and max, so answers vary instead of all matching.</p>
+        <p class="hint">Each reply picks a random target between min and max, so answers vary instead of all matching. This is a soft rule in the prompt, not a cut — the bridge never truncates a line, so a reply that runs slightly long keeps its ending.</p>
+        <div class="section-title">Rules for this mode</div>
+        <label>Rules
+          <textarea name="whisperRules" id="whisperRules" rows="3" placeholder="do not repeat other players' words or meanings"></textarea>
+        </label>
+        <p class="hint">Optional, one rule per line. These go into every whisper prompt as instructions the model must follow, on top of the persona — so they shape how each reply comes back. They can't change the output format or the word budget.</p>
         <div class="section-title">Reply style</div>
         <div class="two-col">
           <label>Personality
@@ -237,7 +242,12 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!DOCTYPE html>
             <input name="partyMaxWords" id="partyMaxWords" type="number" min="1" max="100"/>
           </label>
         </div>
-        <p class="hint">Each reply picks a random length between min and max, so answers vary instead of all matching.</p>
+        <p class="hint">Each reply picks a random target between min and max, so answers vary instead of all matching. This is a soft rule in the prompt, not a cut — the bridge never truncates a line, so a reply that runs slightly long keeps its ending.</p>
+        <div class="section-title">Rules for this mode</div>
+        <label>Rules
+          <textarea name="partyRules" id="partyRules" rows="3" placeholder="do not repeat other players' words or meanings"></textarea>
+        </label>
+        <p class="hint">Optional, one rule per line. These go into every party prompt as instructions the model must follow, on top of the persona — so they shape how each reply comes back. They can't change the output format or the word budget.</p>
         <div class="section-title">Reply style</div>
         <div class="two-col">
           <label>Personality
@@ -281,7 +291,17 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!DOCTYPE html>
             <input name="sayMaxWords" id="sayMaxWords" type="number" min="1" max="100"/>
           </label>
         </div>
-        <p class="hint">Each reply picks a random length between min and max, so answers vary instead of all matching.</p>
+        <p class="hint">Each reply picks a random target between min and max, so answers vary instead of all matching. This is a soft rule in the prompt, not a cut — the bridge never truncates a line, so a reply that runs slightly long keeps its ending.</p>
+        <div class="section-title">Rules for this mode</div>
+        <label>Rules
+          <textarea name="sayRules" id="sayRules" rows="3" placeholder="do not repeat other players' words or meanings"></textarea>
+        </label>
+        <p class="hint">Optional, one rule per line. These go into every /say prompt as instructions the model must follow, on top of the persona — so they shape how each line comes back. They can't change the output format or the word budget.</p>
+        <div class="section-title">What they believe</div>
+        <label>Beliefs
+          <textarea name="sayBeliefs" id="sayBeliefs" rows="4" placeholder="leave blank to use the built-in beliefs shown below"></textarea>
+        </label>
+        <p class="hint">The stance and hot takes built into the /say persona — this is the paragraph behind lines like &quot;go earn it&quot; when someone begs for gold. Type your own to replace it; leave the box empty to keep the default, which is: <i id="sayBeliefsDefault"></i></p>
         <div class="section-title">Reply style</div>
         <div class="two-col">
           <label>Personality
@@ -396,16 +416,25 @@ async function fillStyleSelects() {
         sel.appendChild(opt);
       }
     }
+    // Show the persona's built-in beliefs in the hint, straight from the Go prompt
+    // builder, so what the behaviour is driven by is never a mystery.
+    const def = $(mode + 'BeliefsDefault');
+    if (def) def.textContent = (opts.beliefs || {})[mode] || '';
   }
 }
 
 function readStyle(mode) {
-  return {
+  const s = {
     personality: $(mode + 'Personality').value,
     education: $(mode + 'Education').value,
     characteristics: $(mode + 'Characteristics').value,
     slang: $(mode + 'Slang').value,
+    rules: $(mode + 'Rules').value,
   };
+  // Only say mode has a Beliefs box; skip it elsewhere so the key is never saved.
+  const beliefs = $(mode + 'Beliefs');
+  if (beliefs) s.beliefs = beliefs.value;
+  return s;
 }
 
 function applyStyle(mode, s) {
@@ -414,6 +443,9 @@ function applyStyle(mode, s) {
   $(mode + 'Education').value = m.education || '';
   $(mode + 'Characteristics').value = m.characteristics || '';
   $(mode + 'Slang').value = m.slang || '';
+  $(mode + 'Rules').value = m.rules || '';
+  const beliefs = $(mode + 'Beliefs');
+  if (beliefs) beliefs.value = m.beliefs || '';
 }
 
 async function refresh() {

@@ -51,6 +51,28 @@ cd go-bridge
 GOOS=windows GOARCH=amd64 go build -o wow-ai-bridge.exe ./cmd/wow-ai-bridge
 ```
 
+### Checking that your Rules box actually reaches the model
+
+`go test ./...` uses a fake HTTP endpoint, so it proves the rules reach the prompt but
+not that the model obeys them. For that there are opt-in end-to-end tests that make
+real API calls with the key already saved in `config.json`:
+
+```bash
+cd go-bridge
+WOW_AI_GO_CONFIG=/path/to/config.json \
+  go test -tags e2e -run 'TestSay' -v ./internal/bridge
+```
+
+| Test | What it checks |
+|------|----------------|
+| `TestSayRulesChangeRealReplies` | One mock say batch, three samples with rules and three without: rules that force a final word (`aye`) and a form of address (`boss`) must show up only when the box is filled in. |
+| `TestSayBeliefsOverrideChangesRealReplies` | The same gold-begging batch with the default beliefs (expects the built-in "go earn it" stance) and with a generous override (expects an offer instead) — the Beliefs box is live, not decorative. |
+| `TestSayRulesKeepLongConversationContinuous` | Eight continuous say batches through a real engine. Turns 4-6 ask about facts planted in turns 1-3, so a correct answer proves the whole conversation is sent, not just the current batch; it also counts re-greetings and repeated lines. |
+| `TestSayHistoryWindowIsTheRealLimit` | Plants a fact, then asks 2 turns later (recalled) and 21 turns later (gone): `runSay` keeps the last 40 messages / 20 exchanges per instance, and that is the real ceiling on continuity. |
+
+They cost a few dozen short calls and are skipped when `-short` is set or no key is
+configured. Nothing in `config.json` is modified.
+
 ## First run
 
 1. Copy the `addon/WoWAI` folder into your client's `Interface\AddOns\WoWAI` (or use your existing install).

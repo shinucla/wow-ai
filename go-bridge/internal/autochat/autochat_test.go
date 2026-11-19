@@ -64,21 +64,26 @@ func TestDecidePartyAcceptsAPlainLine(t *testing.T) {
 	}
 }
 
-func TestDecideSayWordBudget(t *testing.T) {
-	// A plain line (no JSON) must still be spoken, and clipped to the word budget.
-	s := &stubChat{raw: "I wish someone handed me six hundred gold too honestly no cap"}
+func TestDecideSayWordTargetIsSoft(t *testing.T) {
+	// The word target is a prompt rule, not a client-side cut: a reply that runs
+	// over the target must come back whole, or spoken lines end mid-sentence.
+	const long = "I wish someone handed me six hundred gold too honestly no cap"
+	s := &stubChat{raw: long}
 	r, err := autochat.Decide(context.Background(), s, protocol.CoachSay, "1: give me 600g pls", "", nil, 5, protocol.Style{}, protocol.Profile{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Text == "" {
-		t.Fatalf("plain line should count as a reply: %+v", r)
+	if r.Text != strings.ToLower(long) {
+		t.Fatalf("an over-target reply must not be clipped: %q", r.Text)
 	}
-	if got := len(strings.Fields(r.Text)); got > 5 {
-		t.Fatalf("reply not clipped to the word budget (%d words): %q", got, r.Text)
+	if got := len(strings.Fields(r.Text)); got <= 5 {
+		t.Fatalf("test line should exceed the target, got %d words", got)
 	}
-	if !strings.Contains(s.sys, "at most 5 words") {
-		t.Fatal("say system prompt must carry the word budget:\n", s.sys)
+	if !strings.Contains(s.sys, "aim for about 5 words") {
+		t.Fatal("say system prompt must carry the word target:\n", s.sys)
+	}
+	if !strings.Contains(s.sys, "soft target, not a hard cut") {
+		t.Fatal("the word target must be stated as a soft rule:\n", s.sys)
 	}
 	if !strings.Contains(s.sys, "PhD student") {
 		t.Fatal("say system prompt must use the PhD-student persona")

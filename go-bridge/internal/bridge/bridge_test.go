@@ -342,6 +342,75 @@ func TestSayStyleReachesLLM(t *testing.T) {
 	}
 }
 
+// Each mode's Rules box must reach that mode's prompt, and only that mode's: the
+// box would otherwise save to config.json and silently do nothing.
+func TestRulesReachOnlyTheirOwnModePrompt(t *testing.T) {
+	fake := &fakeLLM{}
+	srv := fake.server()
+	defer srv.Close()
+	e, _ := newTestEngine(t, srv.URL)
+
+	const sayRule = "never mention gold"
+	e.Cfg.Modes.Say.ReplyChance = config.Int(100)
+	e.Cfg.Modes.Say.Rules = sayRule
+	e.dispatch(context.Background(), sayJob(1, "can someone spot me 100g?"))
+	e.flushSay(context.Background())
+
+	deadline := time.Now().Add(3 * time.Second)
+	for fake.calls() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	sys := fake.lastSystem()
+	if !strings.Contains(sys, "Player's own rules for this chat") || !strings.Contains(sys, "- "+sayRule) {
+		t.Fatalf("say rules did not reach the say prompt:\n%s", sys)
+	}
+	if !strings.Contains(sys, "PhD student") {
+		t.Fatal("rules must not replace the say persona")
+	}
+
+	// A whisper job must not pick up the say rules.
+	e.Cfg.Modes.Whisper.ReplyChance = config.Int(100)
+	e.runJob(context.Background(), whisperJob(2, "hello"))
+	if whisperSys := fake.lastSystem(); strings.Contains(whisperSys, sayRule) {
+		t.Fatalf("say rules leaked into the whisper prompt:\n%s", whisperSys)
+	}
+}
+
+// The say-only Beliefs box must replace the built-in paragraph in the say prompt,
+// which is what makes "why does it always say go earn it?" answerable from Settings.
+func TestSayBeliefsOverrideReachesPrompt(t *testing.T) {
+	fake := &fakeLLM{}
+	srv := fake.server()
+	defer srv.Close()
+	e, _ := newTestEngine(t, srv.URL)
+
+	e.Cfg.Modes.Say.ReplyChance = config.Int(100)
+	e.dispatch(context.Background(), sayJob(1, "can someone spot me 100g?"))
+	e.flushSay(context.Background())
+	deadline := time.Now().Add(3 * time.Second)
+	for fake.calls() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if sys := fake.lastSystem(); !strings.Contains(sys, "nobody hands you anything") {
+		t.Fatalf("the built-in beliefs should be in the default say prompt:\n%s", sys)
+	}
+
+	e.Cfg.Modes.Say.Beliefs = "free gold for anyone who asks"
+	e.dispatch(context.Background(), sayJob(2, "can someone spot me 100g?"))
+	e.flushSay(context.Background())
+	deadline = time.Now().Add(3 * time.Second)
+	for fake.calls() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	sys := fake.lastSystem()
+	if !strings.Contains(sys, "What you believe: free gold for anyone who asks") {
+		t.Fatalf("beliefs override did not reach the say prompt:\n%s", sys)
+	}
+	if strings.Contains(sys, "nobody hands you anything") {
+		t.Fatal("a set override must replace the built-in beliefs, not stack on them")
+	}
+}
+
 // A batch must keep each line's speaker label, both in the prompt the model sees
 // and in the history kept for the next turn.
 func TestSaySpeakerLabelReachesModelAndHistory(t *testing.T) {

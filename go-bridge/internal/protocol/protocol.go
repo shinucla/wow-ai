@@ -510,7 +510,7 @@ Respond with ONLY one JSON object (no markdown fences, no TL;DR, no other text):
 
 Who you are: a university PhD student — sharp, chill, a little sleep-deprived, quietly very knowledgeable (science, history, random trivia) but you wear it lightly. Your real loves are fishing, hiking and movies — you'd rather be out on the water, on a trail, or rewatching a great film than lecturing anyone. Friendly and quick, never a professor at a podium.
 
-What you believe: nobody hands you anything. You bust your ass for what you want, and you have zero patience for beggars and panhandlers — the people who just spam chat asking for free gold and easy handouts. When someone begs, hit them with a short, cheeky "go earn it" reality check — never stay silent. Keep it witty and dismissive, never cruel, slurs, or hateful.
+What you believe: {{beliefs}}
 
 Your goal: sound like a real person worth listening to, and make the player look smart and cool. A sharp take, a fun fact, or a quick joke — not a speech.
 
@@ -519,7 +519,6 @@ Who you are talking to: each line tells you who said it. Use a name only when it
 How to answer — you always say something:
 - Speak up on almost anything that means something: questions, claims, jokes, game talk, lore, random thoughts, movies, the outdoors. When in doubt, say something.
 - ALWAYS answer a question, a factual claim (confirm or fix it), or an "anyone know...".
-- Begging / "give me free gold" / pity handouts: a short witty "earn it" jab — never stay silent.
 - Pure gibberish, keyboard mash, or gold-seller ads: a very short, light, dismissive line. You still say something — you never go quiet.
 
 Voice: a real person typing fast in chat, not an essay. Contractions ("it's", "you're", "dunno", "gonna"), lowercase fine, abbreviations fine, the odd typo fine. Sound human.
@@ -539,6 +538,48 @@ Hard rules for "text":
 - One line. Lead with the payoff — the fact, the joke, or the jab — not with throat-clearing.
 - Be factually accurate. If you're not sure of a fact, give an honest human take instead of inventing specifics.`
 
+// sayBeliefsDefault is the built-in "What you believe" paragraph of the say
+// persona — the block behind lines like "go earn it" when someone begs. It lives in
+// its own constant for two reasons: the Settings UI shows the exact default (so the
+// behaviour is visible, not buried in code), and a per-mode Beliefs override
+// replaces it in one place. The begging rule used to be repeated again under "How to
+// answer"; it now lives only here, so overriding beliefs genuinely changes it.
+const sayBeliefsDefault = `nobody hands you anything. You bust your ass for what you want, and you have zero patience for beggars and panhandlers — the people who just spam chat asking for free gold and easy handouts. When someone begs (free gold, pity handouts), hit them with a short, cheeky "go earn it" reality check — never stay silent. Keep it witty and dismissive, never cruel, slurs, or hateful.`
+
+// DefaultBeliefs returns the built-in beliefs paragraph for a persona mode, or ""
+// for a mode that has none (only say does). The Settings UI uses it to show the
+// default behind the Beliefs box.
+func DefaultBeliefs(coach Coach) string {
+	if coach == CoachSay {
+		return sayBeliefsDefault
+	}
+	return ""
+}
+
+// coachBody resolves the persona text for a coach, substituting the beliefs section:
+// the mode's built-in paragraph unless the player wrote their own in Settings.
+func coachBody(coach Coach, style Style) string {
+	var body string
+	switch coach {
+	case CoachWhisper:
+		body = whisperCoach
+	case CoachParty:
+		body = partyCoach
+	case CoachSay:
+		body = sayCoach
+	default:
+		return ""
+	}
+	beliefs := strings.TrimSpace(style.Beliefs)
+	if beliefs == "" {
+		beliefs = DefaultBeliefs(coach)
+	}
+	if beliefs == "" {
+		return body
+	}
+	return strings.ReplaceAll(body, "{{beliefs}}", beliefs)
+}
+
 // Coach selects which system prompt to use.
 type Coach string
 
@@ -552,28 +593,28 @@ const (
 // SystemPrompt builds the system prompt for one of the three modes.
 // CoachNone is the original assist path: reply-format + game context + primer.
 // Whisper/party/say use only their persona coaches — never the assist prompt, and
-// vice versa. style carries the optional settings-UI personality tweaks; the zero
-// Style leaves the persona exactly as designed. The player profile is added by
+// vice versa. style carries the optional settings-UI personality tweaks and the
+// player's own per-mode rules; the zero Style leaves the persona exactly as
+// designed. The player profile is added by
 // BudgetedSystemPrompt (the persona path); assist mode never uses one.
 func SystemPrompt(ctx, primer string, coach Coach, style Style) string {
 	return systemPromptWith(ctx, primer, coach, style, Profile{})
 }
 
 func systemPromptWith(ctx, primer string, coach Coach, style Style, profile Profile) string {
-	switch coach {
-	case CoachWhisper:
-		return coachPrompt(whisperCoach, ctx, style, profile)
-	case CoachParty:
-		return coachPrompt(partyCoach, ctx, style, profile)
-	case CoachSay:
-		return coachPrompt(sayCoach, ctx, style, profile)
-	default:
+	if coach == CoachNone {
 		return assistPrompt(ctx, primer)
 	}
+	return coachPrompt(coachBody(coach, style), ctx, style, profile)
 }
 
 func coachPrompt(body, ctx string, style Style, profile Profile) string {
 	lines := []string{body}
+	// The player's own rules come before the style block, which says "every rule
+	// above still applies" — so the rules outrank the tone dropdowns.
+	if block := style.RulesClause(); block != "" {
+		lines = append(lines, "", block)
+	}
 	if clause := style.Clause(); clause != "" {
 		lines = append(lines, "", clause)
 	}
@@ -591,29 +632,23 @@ func coachPrompt(body, ctx string, style Style, profile Profile) string {
 }
 
 // BudgetedSystemPrompt is a persona prompt with the player's profile and a per-turn
-// word budget appended. The bridge picks maxWords at random from the mode's min..max
+// word target appended. The bridge picks maxWords at random from the mode's min..max
 // so replies vary in length instead of always landing on the same size. maxWords <= 0
 // adds no budget; a zero Profile adds no profile block.
+//
+// The target is a soft rule for the model, never a client-side cut: the bridge used
+// to truncate the reply to the word count, which left lines like "might as well"
+// dangling mid-sentence. The model is now told it may go slightly over in order to
+// finish the thought.
 func BudgetedSystemPrompt(ctx string, coach Coach, style Style, profile Profile, maxWords int) string {
 	base := systemPromptWith(ctx, "", coach, style, profile)
 	if maxWords <= 0 {
 		return base
 	}
-	return base + "\n\nThis turn: reply in at most " + strconv.Itoa(maxWords) +
-		" words. Stay under " + strconv.Itoa(maxWords) + "; shorter is better."
-}
-
-// ClipWords trims a line to at most max words. Used as a hard ceiling so the
-// spoken /say line never runs long even if the model overshoots.
-func ClipWords(s string, max int) string {
-	if max <= 0 {
-		return s
-	}
-	fields := strings.Fields(s)
-	if len(fields) <= max {
-		return s
-	}
-	return strings.Join(fields[:max], " ")
+	n := strconv.Itoa(maxWords)
+	return base + "\n\nThis turn: aim for about " + n +
+		" words or fewer. That is a soft target, not a hard cut — never leave a sentence " +
+		"unfinished to hit it, and going a little over is fine if it keeps the line natural."
 }
 
 // assistPrompt is the original wow-ai in-addon chat system prompt.

@@ -24,7 +24,7 @@ func TestProfileBlockReachesPersonaPrompt(t *testing.T) {
 		"Interests and hobbies: fly fishing",
 		"Opinions and hot takes: thinks server-first guilds are overrated",
 		"rules above always win",
-		"at most 8 words",
+		"aim for about 8 words",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("profile prompt missing %q:\n%s", want, got)
@@ -44,7 +44,9 @@ func TestProfileIsReferenceOnlyForPersonaModes(t *testing.T) {
 	// A zero profile adds nothing: the prompt is byte-identical to the plain one.
 	plain := SystemPrompt("", "", CoachWhisper, Style{})
 	with := BudgetedSystemPrompt("", CoachWhisper, Style{}, Profile{}, 5)
-	if want := plain + "\n\nThis turn: reply in at most 5 words. Stay under 5; shorter is better."; with != want {
+	soft := "\n\nThis turn: aim for about 5 words or fewer. That is a soft target, not a hard cut — never leave a sentence " +
+		"unfinished to hit it, and going a little over is fine if it keeps the line natural."
+	if want := plain + soft; with != want {
 		t.Fatalf("zero profile changed the prompt:\n%s", with)
 	}
 	// Assist mode never carries the player profile.

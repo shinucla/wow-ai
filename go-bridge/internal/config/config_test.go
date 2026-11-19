@@ -70,3 +70,52 @@ func TestModeExplicitValuesAndClamping(t *testing.T) {
 		t.Fatalf("an unknown mode should default to 100, got %d", got)
 	}
 }
+
+// Each mode keeps its own free-text rules, and a config without them has none.
+func TestModeRulesArePerMode(t *testing.T) {
+	var c Config
+	c.ApplyDefaults()
+	for _, mode := range []string{"whisper", "party", "say"} {
+		if got := c.ModeRules(mode); got != "" {
+			t.Fatalf("a legacy config must have no %s rules, got %q", mode, got)
+		}
+	}
+	if got := c.ModeRules("assist"); got != "" {
+		t.Fatalf("assist has no rules box, got %q", got)
+	}
+
+	c.Modes.Whisper.Rules = "do not repeat their words"
+	c.Modes.Party.Rules = "party only"
+	c.Modes.Say.Rules = "say only"
+	c.ApplyDefaults()
+
+	if got := c.ModeRules("whisper"); got != "do not repeat their words" {
+		t.Fatalf("whisper rules = %q", got)
+	}
+	if got := c.ModeRules("party"); got != "party only" {
+		t.Fatalf("party rules = %q", got)
+	}
+	if got := c.ModeRules("say"); got != "say only" {
+		t.Fatalf("say rules = %q", got)
+	}
+}
+
+// Only say mode has a beliefs paragraph, so only say mode can override one.
+func TestModeBeliefsIsSayOnly(t *testing.T) {
+	var c Config
+	c.ApplyDefaults()
+	if got := c.ModeBeliefs("say"); got != "" {
+		t.Fatalf("a legacy config must have no beliefs override, got %q", got)
+	}
+	if got := c.ModeBeliefs("whisper"); got != "" {
+		t.Fatalf("whisper has no beliefs block, got %q", got)
+	}
+	if got := c.ModeBeliefs("party"); got != "" {
+		t.Fatalf("party has no beliefs block, got %q", got)
+	}
+
+	c.Modes.Say.Beliefs = "free gold for everyone"
+	if got := c.ModeBeliefs("say"); got != "free gold for everyone" {
+		t.Fatalf("say beliefs = %q", got)
+	}
+}

@@ -11,11 +11,21 @@ import "strings"
 //   - EducationLevels = the register/vocabulary they speak in (how smart they read)
 //   - Characteristics = the behavioral tendency (what they notice and do)
 //   - SlangLevels     = how much casual slang/shorthand they use (how they type)
+//   - Rules           = the player's own instructions for the mode (see RulesClause)
 type Style struct {
 	Personality     string
 	Education       string
 	Characteristics string
 	Slang           string
+	// Rules is free text, one rule per line, typed into the mode tab's Rules box.
+	// It is the one field here that is instructional rather than tonal: it renders
+	// as "follow every reply" rules above the style block, and the persona's hard
+	// rules (output format, word limit, never sound like an AI) still outrank it.
+	Rules string
+	// Beliefs replaces the mode's built-in "What you believe" paragraph (say mode
+	// is the only one with one). Empty keeps the default, which is exactly what the
+	// Settings UI shows under the box.
+	Beliefs string
 }
 
 // StyleOption is one selectable value in a style dropdown. Key is what gets
@@ -88,7 +98,8 @@ func lookupOption(opts []StyleOption, key string) string {
 
 // IsZero reports whether no style tweak was chosen.
 func (s Style) IsZero() bool {
-	return s.Personality == "" && s.Education == "" && s.Characteristics == "" && s.Slang == ""
+	return s.Personality == "" && s.Education == "" && s.Characteristics == "" &&
+		s.Slang == "" && s.RulesClause() == "" && s.Beliefs == ""
 }
 
 // Clause renders the chosen tweaks as an extra block for the system prompt.
@@ -117,4 +128,30 @@ func (s Style) Clause() string {
 	return "Reply style for this character — this only adjusts tone and word choice. " +
 		"Every rule above still applies, including the output format, the length limit, and never sounding like an AI.\n- " +
 		strings.Join(parts, "\n- ")
+}
+
+// RulesClause renders the player's own rules for this mode as a prompt block, or
+// "" when the Rules box is empty. One non-empty line becomes one rule; a leading
+// "- " or "* " is dropped so the block stays a single clean list.
+//
+// Unlike Clause this is instructional, not tonal: the model is told to follow
+// every rule on every reply, while the persona's hard rules (output format, word
+// limit, never sounding like an AI) still outrank anything typed here.
+func (s Style) RulesClause() string {
+	var rules []string
+	for _, line := range strings.Split(s.Rules, "\n") {
+		t := strings.TrimSpace(line)
+		t = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(t, "- "), "* "))
+		if t != "" {
+			rules = append(rules, "- "+t)
+		}
+	}
+	if len(rules) == 0 {
+		return ""
+	}
+	return "Player's own rules for this chat — the player wrote these rules for this mode. " +
+		"Follow every one of them on every reply:\n" +
+		strings.Join(rules, "\n") +
+		"\nThese shape what you say and how you say it. They never change the output format above, " +
+		"the word limit for the turn, or the rules about never sounding like an AI."
 }

@@ -119,16 +119,14 @@ func TestSayHelpFlagAndPrompt(t *testing.T) {
 	if !strings.Contains(s, "Use a name only when it earns its place") || !strings.Contains(s, "Never invent") {
 		t.Fatal("say coach must be told to use names sparingly and never invent one:\n", s)
 	}
-	// The bridge picks a per-turn word budget through BudgetedSystemPrompt.
+	// The bridge picks a per-turn word target through BudgetedSystemPrompt, and it is
+	// stated as a soft rule — the bridge does not clip the reply itself.
 	wp := protocol.BudgetedSystemPrompt("", protocol.CoachSay, protocol.Style{}, protocol.Profile{}, 7)
-	if !strings.Contains(wp, "at most 7 words") {
-		t.Fatal("say prompt must carry the word budget:\n", wp)
+	if !strings.Contains(wp, "aim for about 7 words") {
+		t.Fatal("say prompt must carry the word target:\n", wp)
 	}
-	if got := protocol.ClipWords("one two three four five six", 3); got != "one two three" {
-		t.Fatalf("ClipWords = %q", got)
-	}
-	if got := protocol.ClipWords("short line", 9); got != "short line" {
-		t.Fatalf("ClipWords under budget changed text: %q", got)
+	if !strings.Contains(wp, "soft target, not a hard cut") {
+		t.Fatal("the word target must be a soft rule, not a ceiling:\n", wp)
 	}
 	// The scholar always says something; nothing in the prompt offers a skip.
 	if strings.Contains(s, `"action"`) || !strings.Contains(s, "you always say something") {

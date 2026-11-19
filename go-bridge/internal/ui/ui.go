@@ -232,8 +232,8 @@ func (a *App) handleInject(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleStyleOptions serves the personality/education/characteristics/slang catalogs
-// straight from the protocol package, so the UI dropdowns and the prompt builder
-// can never disagree about what a key means.
+// and the personas' built-in beliefs straight from the protocol package, so the UI
+// and the prompt builder can never disagree about what a key or a default means.
 func (a *App) handleStyleOptions(w http.ResponseWriter, r *http.Request) {
 	toJSON := func(list []protocol.StyleOption) []map[string]string {
 		out := make([]map[string]string, 0, len(list))
@@ -247,6 +247,13 @@ func (a *App) handleStyleOptions(w http.ResponseWriter, r *http.Request) {
 		"education":       toJSON(protocol.EducationLevels),
 		"characteristics": toJSON(protocol.Characteristics),
 		"slang":           toJSON(protocol.SlangLevels),
+		// Built-in beliefs per mode, so the Settings hint shows the exact text that
+		// drives behaviour (empty for the modes that have no beliefs block).
+		"beliefs": map[string]string{
+			"whisper": protocol.DefaultBeliefs(protocol.CoachWhisper),
+			"party":   protocol.DefaultBeliefs(protocol.CoachParty),
+			"say":     protocol.DefaultBeliefs(protocol.CoachSay),
+		},
 	})
 }
 

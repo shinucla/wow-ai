@@ -553,8 +553,9 @@ func (e *Engine) runSay(ctx context.Context, inst int, lines []string) {
 	hist := append([]llm.Message(nil), e.history[key]...)
 	e.mu.Unlock()
 
-	// Random word budget each turn (min..max from settings) so replies vary
-	// instead of all matching.
+	// Random word target each turn (min..max from settings) so replies vary
+	// instead of all matching. It goes into the prompt as a soft rule; the reply is
+	// never clipped here, so a line that runs slightly long keeps its ending.
 	sayCfg := e.configSnapshot()
 	lo, hi := sayCfg.ModeWordRange("say")
 	maxWords := lo + rand.Intn(hi-lo+1)
@@ -755,7 +756,8 @@ func jobChannel(j protocol.Job) string {
 	}
 }
 
-// styleFor turns the settings-UI dropdowns for a mode into a protocol.Style.
+// styleFor turns the settings-UI dropdowns and the Rules box for a mode into a
+// protocol.Style.
 func styleFor(cfg config.Config, mode string) protocol.Style {
 	personality, education, characteristics, slang := cfg.ModeStyle(mode)
 	return protocol.Style{
@@ -763,6 +765,8 @@ func styleFor(cfg config.Config, mode string) protocol.Style {
 		Education:       education,
 		Characteristics: characteristics,
 		Slang:           slang,
+		Rules:           cfg.ModeRules(mode),
+		Beliefs:         cfg.ModeBeliefs(mode),
 	}
 }
 
@@ -775,8 +779,9 @@ func profileFor(cfg config.Config) protocol.Profile {
 	}
 }
 
-// describeStyle is a compact "personality/education/characteristics" string for
-// the debug log, so "why did it talk like that?" is answerable from the log.
+// describeStyle is a compact "personality/education/characteristics/slang/rules"
+// string for the debug log, so "why did it talk like that?" is answerable from the
+// log (and "are my rules even reaching the model?" too).
 func describeStyle(cfg config.Config, mode string) string {
 	s := styleFor(cfg, mode)
 	if s.IsZero() {
@@ -788,7 +793,12 @@ func describeStyle(cfg config.Config, mode string) string {
 		}
 		return label + "=" + key
 	}
-	return part("p", s.Personality) + " " + part("e", s.Education) + " " + part("c", s.Characteristics)
+	rules := "rules=default"
+	if s.RulesClause() != "" {
+		rules = "rules=set"
+	}
+	return part("p", s.Personality) + " " + part("e", s.Education) + " " + part("c", s.Characteristics) +
+		" " + part("s", s.Slang) + " " + rules
 }
 
 // logGame writes one UI line: [HH:MM:SS] [chat|whisper|party] [from|to] game: <raw>

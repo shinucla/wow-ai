@@ -56,10 +56,14 @@ type ModesConfig struct {
 // ReplyChance is the percent of incoming lines the mode answers (0..100); the
 // rest are skipped on the bridge side without asking the model. Nil means 100.
 // MinWords/MaxWords bound the reply length; a random budget in that range is
-// handed to the model each turn and enforced as a hard clip.
+// sent to the model each turn as a soft target (never a client-side clip).
 //
 // Personality/Education/Characteristics are optional style keys (see
 // protocol.Personalities and friends). Empty means "persona as designed".
+//
+// Rules is the player's own free-text rules for the mode, one per line — e.g.
+// "do not repeat other players' words or meanings". It reaches the model as
+// instructions, so it shapes every reply; empty means no extra rules.
 type ModeConfig struct {
 	Enabled         *bool  `json:"enabled"`
 	ReplyChance     *int   `json:"replyChance"`
@@ -69,6 +73,7 @@ type ModeConfig struct {
 	Education       string `json:"education"`
 	Characteristics string `json:"characteristics"`
 	Slang           string `json:"slang"`
+	Rules           string `json:"rules"`
 }
 
 // SayModeConfig tunes the surrounding-/say collector.
@@ -82,6 +87,8 @@ type SayModeConfig struct {
 	Education       string `json:"education"`
 	Characteristics string `json:"characteristics"`
 	Slang           string `json:"slang"`
+	Rules           string `json:"rules"`   // player's own per-line rules for /say mode
+	Beliefs         string `json:"beliefs"` // replaces the say persona's built-in beliefs
 }
 
 // Bool and Int return pointers for the nullable mode fields, whose nil value
@@ -310,6 +317,29 @@ func (c Config) ModeStyle(mode string) (personality, education, characteristics,
 		return m.Personality, m.Education, m.Characteristics, m.Slang
 	}
 	return "", "", "", ""
+}
+
+// ModeRules returns the player's own free-text rules for a persona mode
+// ("whisper", "party", "say"), one rule per line, or "" for no rules.
+func (c Config) ModeRules(mode string) string {
+	switch mode {
+	case "whisper":
+		return c.Modes.Whisper.Rules
+	case "party":
+		return c.Modes.Party.Rules
+	case "say":
+		return c.Modes.Say.Rules
+	}
+	return ""
+}
+
+// ModeBeliefs returns the player's replacement for a mode's built-in beliefs
+// paragraph. Only say mode has one; "" means "use the built-in".
+func (c Config) ModeBeliefs(mode string) string {
+	if mode == "say" {
+		return c.Modes.Say.Beliefs
+	}
+	return ""
 }
 
 // ModeReplyChancePct is the percent of incoming lines a persona mode ("whisper",
