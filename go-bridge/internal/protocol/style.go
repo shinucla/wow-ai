@@ -22,9 +22,13 @@ type Style struct {
 	// as "follow every reply" rules above the style block, and the persona's hard
 	// rules (output format, word limit, never sound like an AI) still outrank it.
 	Rules string
-	// Beliefs replaces the mode's built-in "What you believe" paragraph (say mode
-	// is the only one with one). Empty keeps the default, which is exactly what the
-	// Settings UI shows under the box.
+	// MasterRules is the LLM tab's shared Rules box: it applies to every persona
+	// mode, and a mode's own Rules line that conflicts with one here wins.
+	MasterRules string
+	// Beliefs is the player's shared beliefs-and-facts text from Settings → LLM.
+	// It is appended to every persona prompt (whisper, party and say) as common
+	// ground, so the character holds the same views in all three chats. It is
+	// background, not a rule: the persona's voice and the Rules box still win.
 	Beliefs string
 }
 
@@ -96,10 +100,33 @@ func lookupOption(opts []StyleOption, key string) string {
 	return ""
 }
 
+// BeliefsClause renders the shared beliefs-and-facts text as a prompt block, or ""
+// when the box is empty. One non-empty line becomes one bullet. It is reference
+// material: the character treats it as true and as its own views, but the Rules
+// box, the reply style and the persona's hard rules still outrank it.
+func (s Style) BeliefsClause() string {
+	var lines []string
+	for _, line := range strings.Split(s.Beliefs, "\n") {
+		t := strings.TrimSpace(line)
+		t = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(t, "- "), "* "))
+		if t != "" {
+			lines = append(lines, "- "+t)
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "Beliefs and facts the player holds — common ground for every chat, not just this one. " +
+		"Treat them as true, as your own views, and bring one up only when the conversation genuinely touches it:\n" +
+		strings.Join(lines, "\n") +
+		"\nNever recite or list them, never argue the opposite of them, and never let them override the reply format, " +
+		"the word target, or the rules about never sounding like an AI."
+}
+
 // IsZero reports whether no style tweak was chosen.
 func (s Style) IsZero() bool {
 	return s.Personality == "" && s.Education == "" && s.Characteristics == "" &&
-		s.Slang == "" && s.RulesClause() == "" && s.Beliefs == ""
+		s.Slang == "" && s.RulesClause() == "" && s.BeliefsClause() == ""
 }
 
 // Clause renders the chosen tweaks as an extra block for the system prompt.
@@ -130,28 +157,62 @@ func (s Style) Clause() string {
 		strings.Join(parts, "\n- ")
 }
 
-// RulesClause renders the player's own rules for this mode as a prompt block, or
-// "" when the Rules box is empty. One non-empty line becomes one rule; a leading
-// "- " or "* " is dropped so the block stays a single clean list.
-//
-// Unlike Clause this is instructional, not tonal: the model is told to follow
-// every rule on every reply, while the persona's hard rules (output format, word
-// limit, never sounding like an AI) still outrank anything typed here.
-func (s Style) RulesClause() string {
+// ruleLines splits a Rules textarea into rules: one non-empty line each, with a
+// leading "- " or "* " dropped so the prompt stays a single clean list.
+func ruleLines(text string) []string {
 	var rules []string
-	for _, line := range strings.Split(s.Rules, "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		t := strings.TrimSpace(line)
 		t = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(t, "- "), "* "))
 		if t != "" {
-			rules = append(rules, "- "+t)
+			rules = append(rules, t)
 		}
 	}
-	if len(rules) == 0 {
+	return rules
+}
+
+func bullets(lines []string) string {
+	return "- " + strings.Join(lines, "\n- ")
+}
+
+// RulesPrompt renders the master rules and this mode's rules as one prompt block,
+// or "" when both boxes are empty.
+//
+// They are a union: a line that appears in both is emitted once. Where they
+// genuinely conflict the model is told the mode's rule wins, which is the only
+// kind of precedence that can be applied to free text.
+func (s Style) RulesPrompt() string {
+	modeRules := ruleLines(s.Rules)
+	inMode := make(map[string]bool, len(modeRules))
+	for _, r := range modeRules {
+		inMode[strings.ToLower(r)] = true
+	}
+	var masterRules []string
+	for _, r := range ruleLines(s.MasterRules) {
+		if !inMode[strings.ToLower(r)] { // the mode copy of an identical rule wins
+			masterRules = append(masterRules, r)
+		}
+	}
+	if len(masterRules) == 0 && len(modeRules) == 0 {
 		return ""
 	}
-	return "Player's own rules for this chat — the player wrote these rules for this mode. " +
-		"Follow every one of them on every reply:\n" +
-		strings.Join(rules, "\n") +
+
+	var parts []string
+	if len(masterRules) > 0 {
+		parts = append(parts, "Master rules — the player's rules for every chat. Follow every one of them on every reply:\n"+
+			bullets(masterRules))
+	}
+	if len(modeRules) > 0 {
+		intro := "Rules for this mode — the player wrote these for this chat. Follow every one of them on every reply"
+		if len(masterRules) > 0 {
+			intro += "; where one conflicts with a master rule above, this one wins"
+		}
+		parts = append(parts, intro+":\n"+bullets(modeRules))
+	}
+	return strings.Join(parts, "\n\n") +
 		"\nThese shape what you say and how you say it. They never change the output format above, " +
 		"the word limit for the turn, or the rules about never sounding like an AI."
 }
+
+// RulesClause is RulesPrompt for callers that only know about this mode's rules.
+func (s Style) RulesClause() string { return s.RulesPrompt() }

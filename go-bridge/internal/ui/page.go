@@ -175,7 +175,44 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!DOCTYPE html>
         <label>Temperature
           <input name="temperature" id="temperature" type="number" step="0.1" min="0" max="2"/>
         </label>
+        <label class="check-row">
+          <input name="webSearch" id="webSearch" type="checkbox"/>
+          Allow web search (tool calling)
+        </label>
+        <p class="hint">When on, the model may call the bridge's <code>web_search</code> tool before answering, so current facts (stock prices, news, scores) are looked up instead of guessed. Each search costs an extra API round trip. Works with OpenAI, DeepSeek and Anthropic models that support tool calling; used by the in-game chat, not by the whisper/party/say personas.</p>
         <p class="hint">DeepSeek: models are <code>deepseek-chat</code> (fast) and <code>deepseek-reasoner</code> (slower, deeper). Keys are stored in your user config file (mode 0600). Prefer OS credential stores for production later.</p>
+        <div class="section-title">Master rules (all modes)</div>
+        <label>Master rules
+          <textarea name="rules" id="rules" rows="4" placeholder="do not repeat other players' words or meanings"></textarea>
+        </label>
+        <p class="hint">One rule per line. These apply to the whisper, party <b>and</b> say prompts. Each mode's own Rules box is added on top of them — the two are merged, and where a mode rule conflicts with a master rule, the mode rule wins.</p>
+        <div class="section-title">Enforcement (whisper, party and say)</div>
+        <p class="hint">The Rules boxes on each mode tab are requests to the model; these are the checks the bridge runs itself once a reply comes back, shared by every auto-reply mode. &quot;Never reply when a line contains&quot; is exact — the model is not called at all.</p>
+        <label class="check-row">
+          <input name="enforceNoRepeat" id="enforceNoRepeat" type="checkbox"/>
+          Reject replies that reuse the player's words
+        </label>
+        <label>Reuse allowed (%)
+          <input name="repeatMaxPct" id="repeatMaxPct" type="number" min="0" max="100"/>
+        </label>
+        <label>Banned words or phrases (one per line)
+          <textarea name="banned" id="banned" rows="2" placeholder="flag room"></textarea>
+        </label>
+        <label>Never reply when a line contains (one per line)
+          <textarea name="skipLines" id="skipLines" rows="2" placeholder="casting rejuvenation on you"></textarea>
+        </label>
+        <label>If a reply still violates
+          <select id="onViolation">
+            <option value="retry">Retry once</option>
+            <option value="drop">Stay silent</option>
+            <option value="speak">Speak it anyway</option>
+          </select>
+        </label>
+        <div class="section-title">Beliefs &amp; facts (shared)</div>
+        <label>Beliefs and facts
+          <textarea name="beliefs" id="beliefs" rows="5" placeholder="what the character believes, knows and holds to be true — one per line"></textarea>
+        </label>
+        <p class="hint">Common ground for every conversation: these go into the whisper, party <b>and</b> say prompts, so the character holds the same views in every chat. Treat them as background facts and opinions, not rules — the persona's voice, the mode's Rules box and the reply format still win. One item per line; blank lines are ignored.</p>
       </div>
     </section>
 
@@ -297,11 +334,6 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!DOCTYPE html>
           <textarea name="sayRules" id="sayRules" rows="3" placeholder="do not repeat other players' words or meanings"></textarea>
         </label>
         <p class="hint">Optional, one rule per line. These go into every /say prompt as instructions the model must follow, on top of the persona — so they shape how each line comes back. They can't change the output format or the word budget.</p>
-        <div class="section-title">What they believe</div>
-        <label>Beliefs
-          <textarea name="sayBeliefs" id="sayBeliefs" rows="4" placeholder="leave blank to use the built-in beliefs shown below"></textarea>
-        </label>
-        <p class="hint">The stance and hot takes built into the /say persona — this is the paragraph behind lines like &quot;go earn it&quot; when someone begs for gold. Type your own to replace it; leave the box empty to keep the default, which is: <i id="sayBeliefsDefault"></i></p>
         <div class="section-title">Reply style</div>
         <div class="two-col">
           <label>Personality
@@ -416,10 +448,6 @@ async function fillStyleSelects() {
         sel.appendChild(opt);
       }
     }
-    // Show the persona's built-in beliefs in the hint, straight from the Go prompt
-    // builder, so what the behaviour is driven by is never a mystery.
-    const def = $(mode + 'BeliefsDefault');
-    if (def) def.textContent = (opts.beliefs || {})[mode] || '';
   }
 }
 
@@ -431,9 +459,6 @@ function readStyle(mode) {
     slang: $(mode + 'Slang').value,
     rules: $(mode + 'Rules').value,
   };
-  // Only say mode has a Beliefs box; skip it elsewhere so the key is never saved.
-  const beliefs = $(mode + 'Beliefs');
-  if (beliefs) s.beliefs = beliefs.value;
   return s;
 }
 
@@ -444,8 +469,6 @@ function applyStyle(mode, s) {
   $(mode + 'Characteristics').value = m.characteristics || '';
   $(mode + 'Slang').value = m.slang || '';
   $(mode + 'Rules').value = m.rules || '';
-  const beliefs = $(mode + 'Beliefs');
-  if (beliefs) beliefs.value = m.beliefs || '';
 }
 
 async function refresh() {
@@ -459,11 +482,23 @@ async function refresh() {
   } else {
     $('log').title = '';
   }
-  $('log').textContent = (s.logs || []).join('\n');
-  $('log').scrollTop = $('log').scrollHeight;
+  // Only follow the newest line while the reader is already at the bottom. If they
+  // scrolled up to read history, keep their position; scrolling back to the bottom
+  // hands auto-follow back to the page.
+  const log = $('log');
+  const follow = logPinnedToBottom(log);
+  const keptTop = log.scrollTop;
+  log.textContent = (s.logs || []).join('\n');
+  log.scrollTop = follow ? log.scrollHeight : keptTop;
   $('cfg-path').textContent = 'Config: ' + (s.cfgPath || '');
   $('btn-start').disabled = s.running;
   $('btn-stop').disabled = !s.running;
+}
+
+// logPinnedToBottom reports whether the log box is scrolled to (or within a few
+// pixels of) its end, i.e. whether the reader is following the live output.
+function logPinnedToBottom(el) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= 8;
 }
 
 async function loadConfig() {
@@ -483,6 +518,7 @@ async function loadConfig() {
   $('agentName').value = llm.agentName || 'api';
   $('maxTokens').value = llm.maxTokens || 2048;
   $('temperature').value = (llm.temperature != null) ? llm.temperature : 0.7;
+  $('webSearch').checked = !!llm.webSearch;
   applyProviderPreset(false);
 
   const m = c.modes || {};
@@ -509,6 +545,16 @@ async function loadConfig() {
   $('profileInterests').value = p.interests || '';
   $('profileOpinions').value = p.opinions || '';
 
+  const enf = c.enforce || {};
+  $('enforceNoRepeat').checked = !!enf.noRepeat;
+  $('repeatMaxPct').value = (enf.repeatMaxPct != null) ? enf.repeatMaxPct : 40;
+  $('banned').value = enf.banned || '';
+  $('skipLines').value = enf.skipLines || '';
+  $('onViolation').value = enf.onViolation || 'retry';
+
+  $('beliefs').value = c.beliefs || '';
+  $('rules').value = c.rules || '';
+
   $('debug').checked = !!c.debug;
 }
 
@@ -533,6 +579,7 @@ $('settings').onsubmit = async (e) => {
   cur.llm.agentName = $('agentName').value.trim() || 'api';
   cur.llm.maxTokens = num('maxTokens', 2048) || 2048;
   cur.llm.temperature = num('temperature', 0.7);
+  cur.llm.webSearch = $('webSearch').checked;
 
   cur.modes = {
     whisper: Object.assign({
@@ -563,6 +610,17 @@ $('settings').onsubmit = async (e) => {
     interests: $('profileInterests').value.trim(),
     opinions: $('profileOpinions').value.trim(),
   };
+
+  cur.enforce = {
+    noRepeat: $('enforceNoRepeat').checked,
+    repeatMaxPct: num('repeatMaxPct', 40),
+    banned: $('banned').value,
+    skipLines: $('skipLines').value,
+    onViolation: $('onViolation').value,
+  };
+
+  cur.beliefs = $('beliefs').value;
+  cur.rules = $('rules').value;
 
   const res = await fetch('/api/config', {
     method: 'POST',

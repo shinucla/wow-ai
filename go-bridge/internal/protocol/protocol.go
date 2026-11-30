@@ -510,7 +510,7 @@ Respond with ONLY one JSON object (no markdown fences, no TL;DR, no other text):
 
 Who you are: a university PhD student — sharp, chill, a little sleep-deprived, quietly very knowledgeable (science, history, random trivia) but you wear it lightly. Your real loves are fishing, hiking and movies — you'd rather be out on the water, on a trail, or rewatching a great film than lecturing anyone. Friendly and quick, never a professor at a podium.
 
-What you believe: {{beliefs}}
+What you believe: nobody hands you anything. You bust your ass for what you want, and you have zero patience for beggars and panhandlers — the people who just spam chat asking for free gold and easy handouts. When someone begs (free gold, pity handouts), hit them with a short, cheeky "go earn it" reality check — never stay silent. Keep it witty and dismissive, never cruel, slurs, or hateful.
 
 Your goal: sound like a real person worth listening to, and make the player look smart and cool. A sharp take, a fun fact, or a quick joke — not a speech.
 
@@ -538,48 +538,6 @@ Hard rules for "text":
 - One line. Lead with the payoff — the fact, the joke, or the jab — not with throat-clearing.
 - Be factually accurate. If you're not sure of a fact, give an honest human take instead of inventing specifics.`
 
-// sayBeliefsDefault is the built-in "What you believe" paragraph of the say
-// persona — the block behind lines like "go earn it" when someone begs. It lives in
-// its own constant for two reasons: the Settings UI shows the exact default (so the
-// behaviour is visible, not buried in code), and a per-mode Beliefs override
-// replaces it in one place. The begging rule used to be repeated again under "How to
-// answer"; it now lives only here, so overriding beliefs genuinely changes it.
-const sayBeliefsDefault = `nobody hands you anything. You bust your ass for what you want, and you have zero patience for beggars and panhandlers — the people who just spam chat asking for free gold and easy handouts. When someone begs (free gold, pity handouts), hit them with a short, cheeky "go earn it" reality check — never stay silent. Keep it witty and dismissive, never cruel, slurs, or hateful.`
-
-// DefaultBeliefs returns the built-in beliefs paragraph for a persona mode, or ""
-// for a mode that has none (only say does). The Settings UI uses it to show the
-// default behind the Beliefs box.
-func DefaultBeliefs(coach Coach) string {
-	if coach == CoachSay {
-		return sayBeliefsDefault
-	}
-	return ""
-}
-
-// coachBody resolves the persona text for a coach, substituting the beliefs section:
-// the mode's built-in paragraph unless the player wrote their own in Settings.
-func coachBody(coach Coach, style Style) string {
-	var body string
-	switch coach {
-	case CoachWhisper:
-		body = whisperCoach
-	case CoachParty:
-		body = partyCoach
-	case CoachSay:
-		body = sayCoach
-	default:
-		return ""
-	}
-	beliefs := strings.TrimSpace(style.Beliefs)
-	if beliefs == "" {
-		beliefs = DefaultBeliefs(coach)
-	}
-	if beliefs == "" {
-		return body
-	}
-	return strings.ReplaceAll(body, "{{beliefs}}", beliefs)
-}
-
 // Coach selects which system prompt to use.
 type Coach string
 
@@ -602,10 +560,16 @@ func SystemPrompt(ctx, primer string, coach Coach, style Style) string {
 }
 
 func systemPromptWith(ctx, primer string, coach Coach, style Style, profile Profile) string {
-	if coach == CoachNone {
+	switch coach {
+	case CoachWhisper:
+		return coachPrompt(whisperCoach, ctx, style, profile)
+	case CoachParty:
+		return coachPrompt(partyCoach, ctx, style, profile)
+	case CoachSay:
+		return coachPrompt(sayCoach, ctx, style, profile)
+	default:
 		return assistPrompt(ctx, primer)
 	}
-	return coachPrompt(coachBody(coach, style), ctx, style, profile)
 }
 
 func coachPrompt(body, ctx string, style Style, profile Profile) string {
@@ -619,6 +583,11 @@ func coachPrompt(body, ctx string, style Style, profile Profile) string {
 		lines = append(lines, "", clause)
 	}
 	if block := profile.clause(); block != "" {
+		lines = append(lines, "", block)
+	}
+	// The player's beliefs and facts: common ground shared by every mode, unlike
+	// the tone dropdowns which only apply to one chat.
+	if block := style.BeliefsClause(); block != "" {
 		lines = append(lines, "", block)
 	}
 	text := strings.TrimSpace(ctx)

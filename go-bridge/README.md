@@ -82,10 +82,24 @@ configured. Nothing in `config.json` is modified.
    - **Process name** → usually `Wow` (no `.exe`) for 3.3.5a private servers
    - **TOC Interface** → `30300` for 3.3.5a
    - **Provider / API key / model**
+   - **Beliefs & facts** (optional) → the character's views and facts, shared by whisper, party and say
+   - **Master rules** (optional) → rules applied to every mode; each mode's own Rules are added, and win on conflict
 4. Click **Save settings**, then **Install slots**, then fully quit and relaunch WoW.
 5. Click **Start**. Enable the WoW AI addon in-game and send a message.
 
 Config is saved under `%AppData%\wow-ai-bridge\config.json` (file mode restricted). Override with `-config path.json` or env `WOW_AI_GO_CONFIG`.
+
+## Web search (optional)
+
+Settings → **LLM** → **Allow web search (tool calling)**. When enabled, the in-game assistant may call a `web_search` tool before it answers, so questions about current facts (stock prices, news, scores, patch notes) are looked up instead of guessed.
+
+- The bridge searches DuckDuckGo's HTML endpoint (no API key), then reads the top result pages and keeps the text around quote-like numbers, so a price buried in a finance page is not lost.
+- The model can search up to 4 times per reply, and the system prompt tells it to say plainly when it could not check rather than invent a number.
+- Works on the OpenAI-compatible path (OpenAI, DeepSeek `deepseek-chat`) and on Anthropic models that support tool calling. `deepseek-reasoner` does not.
+- Off by default: each search is an extra API round trip and a few seconds.
+- The whisper/party/say personas never call tools — they must answer in one short line.
+
+Try it in-game with something like *"what is nvidia trading at right now?"*.
 
 ## Flags
 

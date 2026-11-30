@@ -100,22 +100,113 @@ func TestModeRulesArePerMode(t *testing.T) {
 	}
 }
 
-// Only say mode has a beliefs paragraph, so only say mode can override one.
-func TestModeBeliefsIsSayOnly(t *testing.T) {
-	var c Config
-	c.ApplyDefaults()
-	if got := c.ModeBeliefs("say"); got != "" {
-		t.Fatalf("a legacy config must have no beliefs override, got %q", got)
+// The old say-only beliefs box becomes the shared top-level beliefs block.
+func TestBeliefsMigration(t *testing.T) {
+	c := Default()
+	c.Modes.Say.Beliefs = "gold has no value\ntotems win fights"
+	if !c.migrateLegacy() {
+		t.Fatal("say beliefs should migrate")
 	}
-	if got := c.ModeBeliefs("whisper"); got != "" {
-		t.Fatalf("whisper has no beliefs block, got %q", got)
+	if c.Beliefs != "gold has no value\ntotems win fights" {
+		t.Fatalf("shared beliefs = %q", c.Beliefs)
 	}
-	if got := c.ModeBeliefs("party"); got != "" {
-		t.Fatalf("party has no beliefs block, got %q", got)
+	if c.Modes.Say.Beliefs != "" {
+		t.Fatal("the deprecated say beliefs must be cleared")
+	}
+	if c.migrateLegacy() {
+		t.Fatal("migration must be idempotent")
 	}
 
-	c.Modes.Say.Beliefs = "free gold for everyone"
-	if got := c.ModeBeliefs("say"); got != "free gold for everyone" {
-		t.Fatalf("say beliefs = %q", got)
+	// A shared value already present wins; the old say value is just dropped.
+	c = Default()
+	c.Beliefs = "already shared"
+	c.Modes.Say.Beliefs = "stale say copy"
+	c.migrateLegacy()
+	if c.Beliefs != "already shared" || c.Modes.Say.Beliefs != "" {
+		t.Fatalf("beliefs = %q, say = %q", c.Beliefs, c.Modes.Say.Beliefs)
+	}
+}
+
+// Enforcement is one shared block, clamped and parsed from one-per-line text.
+func TestEnforcement(t *testing.T) {
+	var c Config
+	c.ApplyDefaults()
+	noRepeat, pct, banned, skip, on := c.Enforcement()
+	if noRepeat || pct != 40 || len(banned) != 0 || len(skip) != 0 || on != "" {
+		t.Fatalf("default enforcement = %v/%d/%v/%v/%q, want off/40/empty/empty/empty",
+			noRepeat, pct, banned, skip, on)
+	}
+
+	c.Enforce = EnforceConfig{
+		NoRepeat:     true,
+		RepeatMaxPct: Int(999),
+		Banned:       " gold \n\n  flag room  \n",
+		SkipLines:    "casting rejuvenation\n",
+		OnViolation:  "drop",
+	}
+	noRepeat, pct, banned, skip, on = c.Enforcement()
+	if !noRepeat {
+		t.Fatal("no-repeat should be on")
+	}
+	if pct != 100 {
+		t.Fatalf("repeat pct should clamp to 100, got %d", pct)
+	}
+	if len(banned) != 2 || banned[0] != "gold" || banned[1] != "flag room" {
+		t.Fatalf("banned lines = %q", banned)
+	}
+	if len(skip) != 1 || skip[0] != "casting rejuvenation" {
+		t.Fatalf("skip lines = %q", skip)
+	}
+	if on != "drop" {
+		t.Fatalf("onViolation = %q", on)
+	}
+}
+
+// Existing per-mode enforcement settings are consolidated into the one block, with
+// the strictest values, and the deprecated fields are cleared (and dropped on save).
+func TestMigrateLegacy(t *testing.T) {
+	c := Default()
+	c.Modes.Whisper.EnforceNoRepeat = Bool(true)
+	c.Modes.Whisper.RepeatMaxPct = Int(50)
+	c.Modes.Whisper.Banned = "Gold\nflag room"
+	c.Modes.Whisper.SkipLines = "casting rejuvenation"
+	c.Modes.Party.EnforceNoRepeat = Bool(false)
+	c.Modes.Party.RepeatMaxPct = Int(20)
+	c.Modes.Party.Banned = "flag room\n  "
+	c.Modes.Party.OnViolation = "drop"
+	c.Modes.Say.SkipLines = "Casting Rejuvenation\naddon:"
+
+	if !c.migrateLegacy() {
+		t.Fatal("legacy per-mode settings should migrate")
+	}
+	noRepeat, pct, banned, skip, on := c.Enforcement()
+	if !noRepeat {
+		t.Fatal("no-repeat must stay on if any mode had it on")
+	}
+	if pct != 20 {
+		t.Fatalf("the strictest repeat pct should win, got %d", pct)
+	}
+	wantBanned := []string{"Gold", "flag room"}
+	if len(banned) != 2 || banned[0] != wantBanned[0] || banned[1] != wantBanned[1] {
+		t.Fatalf("banned = %q, want %q (de-duplicated, order kept)", banned, wantBanned)
+	}
+	if len(skip) != 2 || skip[0] != "casting rejuvenation" || skip[1] != "addon:" {
+		t.Fatalf("skip = %q", skip)
+	}
+	if on != "drop" {
+		t.Fatalf("onViolation = %q", on)
+	}
+	// Deprecated fields are cleared so a save drops them.
+	if c.Modes.Whisper.EnforceNoRepeat != nil || c.Modes.Whisper.Banned != "" || c.Modes.Party.SkipLines != "" || c.Modes.Say.OnViolation != "" {
+		t.Fatalf("deprecated fields were not cleared: %+v", c.Modes)
+	}
+	// A second run is a no-op.
+	if c.migrateLegacy() {
+		t.Fatal("migration must be idempotent")
+	}
+	// A config with no legacy settings is untouched.
+	var empty Config
+	if empty.migrateLegacy() {
+		t.Fatal("nothing to migrate should report false")
 	}
 }

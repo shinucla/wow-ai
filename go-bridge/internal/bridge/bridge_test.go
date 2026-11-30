@@ -19,10 +19,22 @@ import (
 )
 
 // fakeLLM is a minimal OpenAI-compatible endpoint that records the prompts it sees.
+// responses, when set, scripts the replies in order (used by enforcement tests).
 type fakeLLM struct {
-	mu      sync.Mutex
-	prompts []string
-	systems []string
+	mu        sync.Mutex
+	prompts   []string
+	systems   []string
+	bodies    []string
+	responses []string
+}
+
+func (f *fakeLLM) lastBody() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.bodies) == 0 {
+		return ""
+	}
+	return f.bodies[len(f.bodies)-1]
 }
 
 func (f *fakeLLM) calls() int {
@@ -73,10 +85,15 @@ func (f *fakeLLM) server() *httptest.Server {
 		f.mu.Lock()
 		f.prompts = append(f.prompts, prompt)
 		f.systems = append(f.systems, system)
+		f.bodies = append(f.bodies, string(body))
+		reply := `{"text":"Paris."}`
+		if len(f.responses) > 0 {
+			reply, f.responses = f.responses[0], f.responses[1:]
+		}
 		f.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"choices": []map[string]interface{}{
-				{"message": map[string]string{"content": `{"text":"Paris."}`}},
+				{"message": map[string]string{"content": reply}},
 			},
 		})
 	})
@@ -196,6 +213,39 @@ func TestSayFlushCanDropWithoutAnswering(t *testing.T) {
 	}
 	if strings.Contains(string(b), `sayText = `) {
 		t.Fatalf("a dropped batch must not carry sayText:\n%s", b)
+	}
+}
+
+// Web search is opt-in: with it on, the assistant request carries the tool and the
+// hint; with it off, the request is the same plain chat as before.
+func TestWebSearchToolIsOptIn(t *testing.T) {
+	run := func(t *testing.T, enabled bool) string {
+		t.Helper()
+		fake := &fakeLLM{}
+		srv := fake.server()
+		defer srv.Close()
+		e, _ := newTestEngine(t, srv.URL)
+		e.Cfg.LLM.WebSearch = enabled
+		e.dispatch(context.Background(), protocol.Job{
+			Session: "sess", Chat: "chat1", ID: 1, Text: "what is nvidia at today?", Instance: 1, Via: "pixel",
+		})
+		deadline := time.Now().Add(3 * time.Second)
+		for fake.calls() == 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		return fake.lastBody()
+	}
+
+	on := run(t, true)
+	if !strings.Contains(on, `"web_search"`) || !strings.Contains(on, `"tools"`) {
+		t.Fatalf("web search tool missing from the request:\n%s", on)
+	}
+	if !strings.Contains(on, "You have a web_search tool") {
+		t.Fatalf("the search hint must reach the system prompt:\n%s", on)
+	}
+	off := run(t, false)
+	if strings.Contains(off, "web_search") || strings.Contains(off, `"tools"`) {
+		t.Fatalf("tools must not be offered unless enabled:\n%s", off)
 	}
 }
 
@@ -351,6 +401,8 @@ func TestRulesReachOnlyTheirOwnModePrompt(t *testing.T) {
 	e, _ := newTestEngine(t, srv.URL)
 
 	const sayRule = "never mention gold"
+	const masterRule = "keep it short"
+	e.Cfg.Rules = masterRule
 	e.Cfg.Modes.Say.ReplyChance = config.Int(100)
 	e.Cfg.Modes.Say.Rules = sayRule
 	e.dispatch(context.Background(), sayJob(1, "can someone spot me 100g?"))
@@ -361,29 +413,37 @@ func TestRulesReachOnlyTheirOwnModePrompt(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	sys := fake.lastSystem()
-	if !strings.Contains(sys, "Player's own rules for this chat") || !strings.Contains(sys, "- "+sayRule) {
+	if !strings.Contains(sys, "Rules for this mode") || !strings.Contains(sys, "- "+sayRule) {
 		t.Fatalf("say rules did not reach the say prompt:\n%s", sys)
+	}
+	if !strings.Contains(sys, "Master rules") || !strings.Contains(sys, "- "+masterRule) {
+		t.Fatalf("master rules did not reach the say prompt:\n%s", sys)
 	}
 	if !strings.Contains(sys, "PhD student") {
 		t.Fatal("rules must not replace the say persona")
 	}
 
-	// A whisper job must not pick up the say rules.
+	// A whisper job must not pick up the say rules, but does get the master rules.
 	e.Cfg.Modes.Whisper.ReplyChance = config.Int(100)
 	e.runJob(context.Background(), whisperJob(2, "hello"))
-	if whisperSys := fake.lastSystem(); strings.Contains(whisperSys, sayRule) {
+	whisperSys := fake.lastSystem()
+	if strings.Contains(whisperSys, sayRule) {
 		t.Fatalf("say rules leaked into the whisper prompt:\n%s", whisperSys)
+	}
+	if !strings.Contains(whisperSys, "- "+masterRule) {
+		t.Fatalf("master rules must reach every mode:\n%s", whisperSys)
 	}
 }
 
-// The say-only Beliefs box must replace the built-in paragraph in the say prompt,
-// which is what makes "why does it always say go earn it?" answerable from Settings.
-func TestSayBeliefsOverrideReachesPrompt(t *testing.T) {
+// Shared beliefs are common ground: one setting must reach every persona prompt,
+// without removing the say persona's built-in stance.
+func TestSharedBeliefsReachEveryMode(t *testing.T) {
 	fake := &fakeLLM{}
 	srv := fake.server()
 	defer srv.Close()
 	e, _ := newTestEngine(t, srv.URL)
 
+	e.Cfg.Beliefs = "gold has no value here"
 	e.Cfg.Modes.Say.ReplyChance = config.Int(100)
 	e.dispatch(context.Background(), sayJob(1, "can someone spot me 100g?"))
 	e.flushSay(context.Background())
@@ -391,24 +451,136 @@ func TestSayBeliefsOverrideReachesPrompt(t *testing.T) {
 	for fake.calls() == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if sys := fake.lastSystem(); !strings.Contains(sys, "nobody hands you anything") {
-		t.Fatalf("the built-in beliefs should be in the default say prompt:\n%s", sys)
+	saySys := fake.lastSystem()
+	if !strings.Contains(saySys, "- gold has no value here") {
+		t.Fatalf("shared beliefs did not reach the say prompt:\n%s", saySys)
+	}
+	if !strings.Contains(saySys, "nobody hands you anything") {
+		t.Fatal("the say persona's built-in beliefs must stay alongside the shared ones")
 	}
 
-	e.Cfg.Modes.Say.Beliefs = "free gold for anyone who asks"
-	e.dispatch(context.Background(), sayJob(2, "can someone spot me 100g?"))
+	// Same block for whisper, whose persona has no beliefs section of its own.
+	e.Cfg.Modes.Whisper.ReplyChance = config.Int(100)
+	e.runJob(context.Background(), whisperJob(2, "hey"))
+	if sys := fake.lastSystem(); !strings.Contains(sys, "- gold has no value here") {
+		t.Fatalf("shared beliefs did not reach the whisper prompt:\n%s", sys)
+	}
+}
+
+// A skip rule is enforced before the model: the line never becomes an API call.
+func TestSaySkipRuleNeverCallsModel(t *testing.T) {
+	fake := &fakeLLM{}
+	srv := fake.server()
+	defer srv.Close()
+	e, _ := newTestEngine(t, srv.URL)
+
+	e.Cfg.Modes.Say.ReplyChance = config.Int(100)
+	e.Cfg.Enforce.SkipLines = "casting rejuvenation on you"
+	e.dispatch(context.Background(), sayJob(1, "Bob: Casting Rejuvenation on you, but you're not in line of sight!"))
 	e.flushSay(context.Background())
-	deadline = time.Now().Add(3 * time.Second)
-	for fake.calls() < 2 && time.Now().Before(deadline) {
+
+	time.Sleep(300 * time.Millisecond)
+	if n := fake.calls(); n != 0 {
+		t.Fatalf("a skipped line must not reach the model, got %d call(s)", n)
+	}
+	if h := sayHistoryLen(e); h != 0 {
+		t.Fatalf("a skipped line must not enter the conversation, got %d messages", h)
+	}
+}
+
+// A banned phrase is caught after the reply and retried once with a correction.
+func TestWhisperEnforcementRetriesBannedPhrase(t *testing.T) {
+	fake := &fakeLLM{responses: []string{
+		`{"text":"flag room is a mess"}`,
+		`{"text":"go get the flag yourself"}`,
+	}}
+	srv := fake.server()
+	defer srv.Close()
+	e, _ := newTestEngine(t, srv.URL)
+
+	e.Cfg.Modes.Whisper.ReplyChance = config.Int(100)
+	e.Cfg.Enforce.Banned = "flag room"
+	e.Cfg.Enforce.OnViolation = "retry"
+	job := whisperJob(1, "where is the objective?")
+	e.runJob(context.Background(), job)
+
+	if n := fake.calls(); n != 2 {
+		t.Fatalf("a violation must trigger exactly one retry (2 calls), got %d", n)
+	}
+	if sys := fake.lastSystem(); !strings.Contains(sys, "was rejected because it") || !strings.Contains(sys, "banned phrase") {
+		t.Fatalf("the retry prompt must say what was rejected and why:\n%s", sys)
+	}
+	e.mu.Lock()
+	hist := append([]llm.Message(nil), e.history[protocol.ChatKey(job)]...)
+	e.mu.Unlock()
+	if len(hist) == 0 {
+		t.Fatal("the accepted reply should be kept in history")
+	}
+	if last := hist[len(hist)-1].Content; strings.Contains(last, "flag room") || last != "go get the flag yourself" {
+		t.Fatalf("the rejected line must not be the one spoken: %q", last)
+	}
+}
+
+// With "stay silent" the violating reply is dropped and no retry is spent.
+func TestWhisperEnforcementDropStaysSilent(t *testing.T) {
+	fake := &fakeLLM{responses: []string{`{"text":"flag room is a mess"}`}}
+	srv := fake.server()
+	defer srv.Close()
+	e, _ := newTestEngine(t, srv.URL)
+
+	e.Cfg.Modes.Whisper.ReplyChance = config.Int(100)
+	e.Cfg.Enforce.Banned = "flag room"
+	e.Cfg.Enforce.OnViolation = "drop"
+	job := whisperJob(1, "where is the objective?")
+	e.runJob(context.Background(), job)
+
+	if n := fake.calls(); n != 1 {
+		t.Fatalf("drop must not retry, got %d call(s)", n)
+	}
+	e.mu.Lock()
+	hist := append([]llm.Message(nil), e.history[protocol.ChatKey(job)]...)
+	e.mu.Unlock()
+	if len(hist) == 0 || hist[len(hist)-1].Content != "" {
+		t.Fatalf("a dropped reply must not be spoken: %+v", hist)
+	}
+}
+
+// The no-repeat check works on the say batch: a reply made of the player's own
+// words is rejected and the retry's wording is what gets spoken.
+func TestSayEnforcementNoRepeat(t *testing.T) {
+	fake := &fakeLLM{responses: []string{
+		`{"text":"the flag room is the whole fight"}`,
+		`{"text":"pull the map instead of arguing"}`,
+	}}
+	srv := fake.server()
+	defer srv.Close()
+	e, _ := newTestEngine(t, srv.URL)
+
+	e.Cfg.Modes.Say.ReplyChance = config.Int(100)
+	e.Cfg.Enforce.NoRepeat = true
+	e.Cfg.Enforce.RepeatMaxPct = config.Int(40)
+	e.dispatch(context.Background(), sayJob(1, "Bob: is the flag room the whole fight?"))
+	e.flushSay(context.Background())
+
+	deadline := time.Now().Add(3 * time.Second)
+	for sayHistoryLen(e) < 2 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	sys := fake.lastSystem()
-	if !strings.Contains(sys, "What you believe: free gold for anyone who asks") {
-		t.Fatalf("beliefs override did not reach the say prompt:\n%s", sys)
+	if n := fake.calls(); n != 2 {
+		t.Fatalf("expected a retry for the repeated words, got %d call(s)", n)
 	}
-	if strings.Contains(sys, "nobody hands you anything") {
-		t.Fatal("a set override must replace the built-in beliefs, not stack on them")
+	e.mu.Lock()
+	hist := append([]llm.Message(nil), e.history["say:1"]...)
+	e.mu.Unlock()
+	if len(hist) < 2 || hist[len(hist)-1].Content != "pull the map instead of arguing" {
+		t.Fatalf("the retry's line should be the one spoken: %+v", hist)
 	}
+}
+
+func sayHistoryLen(e *Engine) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.history["say:1"])
 }
 
 // A batch must keep each line's speaker label, both in the prompt the model sees

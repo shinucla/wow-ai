@@ -5,20 +5,21 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Config is the Go bridge settings (JSON next to the binary or in AppData).
 type Config struct {
-	AddonDir            string        `json:"addonDir"`
-	SavedVariablesFile  string        `json:"savedVariablesFile"`
-	InboxFile           string        `json:"inboxFile"`
-	DefaultCwd          string        `json:"defaultCwd"`
-	TocInterface        string        `json:"tocInterface"`
-	Slots               int           `json:"slots"`
-	ActMax              int           `json:"actMax"`
-	PresenceMax         int           `json:"presenceMax"`
-	PresenceIntervalMs  int           `json:"presenceIntervalMs"`
-	MaxParallel         int           `json:"maxParallel"`
+	AddonDir           string        `json:"addonDir"`
+	SavedVariablesFile string        `json:"savedVariablesFile"`
+	InboxFile          string        `json:"inboxFile"`
+	DefaultCwd         string        `json:"defaultCwd"`
+	TocInterface       string        `json:"tocInterface"`
+	Slots              int           `json:"slots"`
+	ActMax             int           `json:"actMax"`
+	PresenceMax        int           `json:"presenceMax"`
+	PresenceIntervalMs int           `json:"presenceIntervalMs"`
+	MaxParallel        int           `json:"maxParallel"`
 	ProgressWriteMs    int           `json:"progressWriteMs"`
 	MaxInstances       int           `json:"maxInstances"`
 	PrimerFile         string        `json:"primerFile"`
@@ -27,6 +28,15 @@ type Config struct {
 	LLM                LLMConfig     `json:"llm"`
 	Modes              ModesConfig   `json:"modes"`
 	Profile            ProfileConfig `json:"profile"`
+	Enforce            EnforceConfig `json:"enforce"`
+	// Beliefs is shared common ground for every persona mode (whisper, party, say):
+	// the player's own beliefs and facts, one per line. It used to be a say-only
+	// override; Load migrates the old value here.
+	Beliefs string `json:"beliefs"`
+	// Rules is the master Rules box (Settings → LLM): it applies to every persona
+	// mode. Each mode's own Rules are added to it; where they conflict, the mode's
+	// rule wins (see protocol.Style.RulesPrompt).
+	Rules string `json:"rules"`
 }
 
 // ProfileConfig is the player's own reference material for the persona modes — the
@@ -64,6 +74,10 @@ type ModesConfig struct {
 // Rules is the player's own free-text rules for the mode, one per line — e.g.
 // "do not repeat other players' words or meanings". It reaches the model as
 // instructions, so it shapes every reply; empty means no extra rules.
+//
+// The legacy per-mode enforcement fields below are only read by the migration in
+// Load (old config.json files had them per mode). New saves write the single
+// Config.Enforce block instead, and the fields are cleared so they disappear.
 type ModeConfig struct {
 	Enabled         *bool  `json:"enabled"`
 	ReplyChance     *int   `json:"replyChance"`
@@ -74,6 +88,11 @@ type ModeConfig struct {
 	Characteristics string `json:"characteristics"`
 	Slang           string `json:"slang"`
 	Rules           string `json:"rules"`
+	EnforceNoRepeat *bool  `json:"enforceNoRepeat,omitempty"` // deprecated: migrated to enforce
+	RepeatMaxPct    *int   `json:"repeatMaxPct,omitempty"`    // deprecated
+	Banned          string `json:"banned,omitempty"`          // deprecated
+	SkipLines       string `json:"skipLines,omitempty"`       // deprecated
+	OnViolation     string `json:"onViolation,omitempty"`     // deprecated
 }
 
 // SayModeConfig tunes the surrounding-/say collector.
@@ -87,8 +106,25 @@ type SayModeConfig struct {
 	Education       string `json:"education"`
 	Characteristics string `json:"characteristics"`
 	Slang           string `json:"slang"`
-	Rules           string `json:"rules"`   // player's own per-line rules for /say mode
-	Beliefs         string `json:"beliefs"` // replaces the say persona's built-in beliefs
+	Rules           string `json:"rules"`             // player's own per-line rules for /say mode
+	Beliefs         string `json:"beliefs,omitempty"` // deprecated: migrated to the top-level beliefs
+	// Deprecated per-mode enforcement fields: migrated to Config.Enforce by Load.
+	EnforceNoRepeat *bool  `json:"enforceNoRepeat,omitempty"`
+	RepeatMaxPct    *int   `json:"repeatMaxPct,omitempty"`
+	Banned          string `json:"banned,omitempty"`
+	SkipLines       string `json:"skipLines,omitempty"`
+	OnViolation     string `json:"onViolation,omitempty"`
+}
+
+// EnforceConfig is the enforcement layer: rules the bridge checks itself after the
+// model answers, shared by every auto-reply mode (whisper, party, say). It was per
+// mode before; load consolidates old settings into this one block.
+type EnforceConfig struct {
+	NoRepeat     bool   `json:"noRepeat"`     // reject replies that recycle the player's words
+	RepeatMaxPct *int   `json:"repeatMaxPct"` // 0..100: tolerated share of reused words
+	Banned       string `json:"banned"`       // one phrase per line; replies must not contain them
+	SkipLines    string `json:"skipLines"`    // one phrase per line; matching lines get no reply
+	OnViolation  string `json:"onViolation"`  // retry (default) | drop | speak
 }
 
 // Bool and Int return pointers for the nullable mode fields, whose nil value
@@ -97,23 +133,27 @@ func Bool(v bool) *bool { return &v }
 func Int(v int) *int    { return &v }
 
 type CaptureConfig struct {
-	Enabled      bool   `json:"enabled"`
-	ProcessName  string `json:"processName"`
-	CellPx       int    `json:"cellPx"`
-	CellsPerRow  int    `json:"cellsPerRow"`
-	MaxRows      int    `json:"maxRows"`
-	IntervalMs   int    `json:"intervalMs"`
-	WindowTitle  string `json:"windowTitle"`
+	Enabled     bool   `json:"enabled"`
+	ProcessName string `json:"processName"`
+	CellPx      int    `json:"cellPx"`
+	CellsPerRow int    `json:"cellsPerRow"`
+	MaxRows     int    `json:"maxRows"`
+	IntervalMs  int    `json:"intervalMs"`
+	WindowTitle string `json:"windowTitle"`
 }
 
 type LLMConfig struct {
-	Provider    string `json:"provider"` // openai | deepseek | anthropic | openai-compatible
-	BaseURL     string `json:"baseURL"`
-	APIKey      string `json:"apiKey"`
-	Model       string `json:"model"`
-	AgentName   string `json:"agentName"` // shown in-game (default: api)
-	MaxTokens   int    `json:"maxTokens"`
+	Provider    string  `json:"provider"` // openai | deepseek | anthropic | openai-compatible
+	BaseURL     string  `json:"baseURL"`
+	APIKey      string  `json:"apiKey"`
+	Model       string  `json:"model"`
+	AgentName   string  `json:"agentName"` // shown in-game (default: api)
+	MaxTokens   int     `json:"maxTokens"`
 	Temperature float64 `json:"temperature"`
+	// WebSearch lets the model call the bridge's web_search tool before answering,
+	// so questions about current facts (prices, news, scores) are looked up instead
+	// of guessed. Off by default: tool calls cost extra API calls and latency.
+	WebSearch bool `json:"webSearch"`
 }
 
 func Default() Config {
@@ -184,6 +224,11 @@ func Load() (Config, string, error) {
 		return cfg, path, err
 	}
 	cfg.ApplyDefaults()
+	// Old configs carried enforcement settings per mode; fold them into the single
+	// block and rewrite the file once so the deprecated keys disappear.
+	if cfg.migrateLegacy() {
+		_ = cfg.Save(path)
+	}
 	return cfg, path, nil
 }
 
@@ -333,13 +378,130 @@ func (c Config) ModeRules(mode string) string {
 	return ""
 }
 
-// ModeBeliefs returns the player's replacement for a mode's built-in beliefs
-// paragraph. Only say mode has one; "" means "use the built-in".
-func (c Config) ModeBeliefs(mode string) string {
-	if mode == "say" {
-		return c.Modes.Say.Beliefs
+// Enforcement returns the shared enforcement settings. repeatMaxPct defaults to
+// 40, onViolation is left empty ("retry" is applied by protocol.Enforce).
+func (c Config) Enforcement() (noRepeat bool, repeatMaxPct int, banned, skipLines []string, onViolation string) {
+	return c.Enforce.NoRepeat, clampInt(intVal(c.Enforce.RepeatMaxPct, 40), 0, 100),
+		splitRuleLines(c.Enforce.Banned), splitRuleLines(c.Enforce.SkipLines), c.Enforce.OnViolation
+}
+
+// migrateLegacy folds the old per-mode settings into the shared blocks
+// (Config.Enforce and Config.Beliefs), then clears them. It reports whether anything changed so
+// Load can rewrite config.json once. Consolidation rules:
+//   - noRepeat: on if any mode had it on;
+//   - repeatMaxPct: the strictest (lowest) value any mode set;
+//   - banned/skip lines: union, case-insensitive de-duplicated;
+//   - onViolation: the strictest deliberate action wins (drop > speak > retry), so
+//     a mode that asked to stay silent is not softened by another mode's default;
+//   - say beliefs: moved to the shared top-level beliefs when that is still empty.
+func (c *Config) migrateLegacy() bool {
+	type legacy struct {
+		noRepeat *bool
+		pct      *int
+		banned   string
+		skip     string
+		on       string
 	}
-	return ""
+	modes := []*legacy{
+		{c.Modes.Whisper.EnforceNoRepeat, c.Modes.Whisper.RepeatMaxPct, c.Modes.Whisper.Banned, c.Modes.Whisper.SkipLines, c.Modes.Whisper.OnViolation},
+		{c.Modes.Party.EnforceNoRepeat, c.Modes.Party.RepeatMaxPct, c.Modes.Party.Banned, c.Modes.Party.SkipLines, c.Modes.Party.OnViolation},
+		{c.Modes.Say.EnforceNoRepeat, c.Modes.Say.RepeatMaxPct, c.Modes.Say.Banned, c.Modes.Say.SkipLines, c.Modes.Say.OnViolation},
+	}
+	changed := false
+	noRepeat := c.Enforce.NoRepeat
+	var pct *int
+	if c.Enforce.RepeatMaxPct != nil {
+		v := *c.Enforce.RepeatMaxPct
+		pct = &v
+	}
+	banned := splitRuleLines(c.Enforce.Banned)
+	skip := splitRuleLines(c.Enforce.SkipLines)
+	var actions []string
+	if c.Enforce.OnViolation != "" {
+		actions = append(actions, c.Enforce.OnViolation)
+	}
+
+	for _, m := range modes {
+		if m.noRepeat != nil && *m.noRepeat {
+			noRepeat = true
+		}
+		if m.pct != nil && (pct == nil || *m.pct < *pct) {
+			v := *m.pct
+			pct = &v
+		}
+		banned = append(banned, splitRuleLines(m.banned)...)
+		skip = append(skip, splitRuleLines(m.skip)...)
+		if m.on != "" {
+			actions = append(actions, m.on)
+		}
+		if (m.noRepeat != nil && *m.noRepeat) || m.pct != nil || m.banned != "" || m.skip != "" || m.on != "" {
+			changed = true
+		}
+	}
+	// The say-only beliefs box became shared common ground.
+	if c.Modes.Say.Beliefs != "" {
+		if strings.TrimSpace(c.Beliefs) == "" {
+			c.Beliefs = c.Modes.Say.Beliefs
+		}
+		c.Modes.Say.Beliefs = ""
+		changed = true
+	}
+	if !changed {
+		return false
+	}
+
+	c.Enforce.NoRepeat = noRepeat
+	c.Enforce.RepeatMaxPct = pct
+	c.Enforce.Banned = strings.Join(dedupeLines(banned), "\n")
+	c.Enforce.SkipLines = strings.Join(dedupeLines(skip), "\n")
+	c.Enforce.OnViolation = strictestAction(actions)
+	// Clear the deprecated fields so the next save drops them from config.json.
+	c.Modes.Whisper.EnforceNoRepeat, c.Modes.Whisper.RepeatMaxPct = nil, nil
+	c.Modes.Whisper.Banned, c.Modes.Whisper.SkipLines, c.Modes.Whisper.OnViolation = "", "", ""
+	c.Modes.Party.EnforceNoRepeat, c.Modes.Party.RepeatMaxPct = nil, nil
+	c.Modes.Party.Banned, c.Modes.Party.SkipLines, c.Modes.Party.OnViolation = "", "", ""
+	c.Modes.Say.EnforceNoRepeat, c.Modes.Say.RepeatMaxPct = nil, nil
+	c.Modes.Say.Banned, c.Modes.Say.SkipLines, c.Modes.Say.OnViolation = "", "", ""
+	return true
+}
+
+// strictestAction picks the action that suppresses the most output when modes
+// disagree: drop beats speak, speak beats retry (the default). Empty when none.
+func strictestAction(actions []string) string {
+	rank := map[string]int{"drop": 3, "speak": 2, "retry": 1}
+	best, bestRank := "", 0
+	for _, a := range actions {
+		a = strings.ToLower(strings.TrimSpace(a))
+		if r := rank[a]; r > bestRank {
+			best, bestRank = a, r
+		}
+	}
+	return best
+}
+
+// dedupeLines keeps the first spelling of each line, comparing case-insensitively.
+func dedupeLines(lines []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
+		if l = strings.TrimSpace(l); l == "" || seen[strings.ToLower(l)] {
+			continue
+		}
+		seen[strings.ToLower(l)] = true
+		out = append(out, l)
+	}
+	return out
+}
+
+// splitRuleLines turns a one-per-line textarea into trimmed, non-empty entries.
+func splitRuleLines(s string) []string {
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // ModeReplyChancePct is the percent of incoming lines a persona mode ("whisper",

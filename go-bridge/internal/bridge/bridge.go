@@ -17,6 +17,7 @@ import (
 	"github.com/chelinho139/wow-ai/go-bridge/internal/protocol"
 	"github.com/chelinho139/wow-ai/go-bridge/internal/publish"
 	"github.com/chelinho139/wow-ai/go-bridge/internal/signals"
+	"github.com/chelinho139/wow-ai/go-bridge/internal/websearch"
 )
 
 // LogFunc receives human-readable status lines for the UI.
@@ -539,6 +540,28 @@ func (e *Engine) runSay(ctx context.Context, inst int, lines []string) {
 	}
 
 	ln := e.lane(inst)
+	// Word targets, enforcement and style all come from one config snapshot so a
+	// settings save can't split them across two reads.
+	sayCfg := e.configSnapshot()
+	enf := enforceFor(sayCfg)
+
+	// Skip lines first: a rule like "never reply to addon cast messages" must be
+	// exact, so it is enforced here instead of asking the model to stay quiet.
+	kept := make([]string, 0, len(lines))
+	for _, l := range lines {
+		if phrase, skip := enf.Skip(l); skip {
+			e.debug(fmt.Sprintf("say i%d: line filtered by skip rule %q", inst, phrase))
+			continue
+		}
+		kept = append(kept, l)
+	}
+	if len(kept) == 0 {
+		e.debug(fmt.Sprintf("say i%d: every line was filtered by the skip rules — no reply", inst))
+		e.dropSay(inst)
+		return
+	}
+	lines = kept
+
 	var b strings.Builder
 	for i, l := range lines {
 		fmt.Fprintf(&b, "%d: %s\n", i+1, l)
@@ -556,7 +579,6 @@ func (e *Engine) runSay(ctx context.Context, inst int, lines []string) {
 	// Random word target each turn (min..max from settings) so replies vary
 	// instead of all matching. It goes into the prompt as a soft rule; the reply is
 	// never clipped here, so a line that runs slightly long keeps its ending.
-	sayCfg := e.configSnapshot()
 	lo, hi := sayCfg.ModeWordRange("say")
 	maxWords := lo + rand.Intn(hi-lo+1)
 	res, err := autochat.Decide(ctx, e.LLM, protocol.CoachSay, prompt, gameCtx, hist, maxWords, styleFor(sayCfg, "say"), profileFor(sayCfg))
@@ -567,11 +589,15 @@ func (e *Engine) runSay(ctx context.Context, inst int, lines []string) {
 	// Show what actually came back, so a "why did it stay quiet?" is answerable from the log.
 	e.debug(fmt.Sprintf("say i%d: %d line(s), maxWords=%d, style=%s, raw reply: %s",
 		inst, len(lines), maxWords, describeStyle(sayCfg, "say"), truncateDebug(res.Raw, 300)))
-	if strings.TrimSpace(res.Text) == "" {
+	text, speak := e.enforceReply(ctx, protocol.CoachSay, prompt, gameCtx, hist, maxWords,
+		styleFor(sayCfg, "say"), profileFor(sayCfg), enf, res, fmt.Sprintf("say i%d", inst))
+	if !speak || strings.TrimSpace(text) == "" {
 		e.logGame("say", "to", "(nothing to say)")
+		if !speak {
+			e.dropSay(inst)
+		}
 		return
 	}
-	text := res.Text
 	e.logGame("say", "to", text)
 
 	e.mu.Lock()
@@ -669,6 +695,18 @@ func (e *Engine) runJob(ctx context.Context, j protocol.Job) {
 		// Auto-whisper / auto-party — persona coaches that always produce a line.
 		mode := jobChannel(j)
 		modeCfg := e.configSnapshot()
+		enf := enforceFor(modeCfg)
+		// A skip rule is enforced here, before the model is asked, so "never reply
+		// to this kind of line" holds exactly instead of being a request.
+		if phrase, skip := enf.Skip(j.Text); skip {
+			e.debug(fmt.Sprintf("#%d [%s] line filtered by skip rule %q", j.ID, mode, phrase))
+			ln.pub.Publish(key, protocol.Reply{
+				Chat: j.Chat, ID: j.ID, Status: "done", Text: "(skipped: rule)",
+				Cwd: cwd, Agent: agent, Instance: j.Instance, WhisperAction: "skip",
+			}, true)
+			ln.sig.Sig(j.ID)
+			return
+		}
 		e.debug(fmt.Sprintf("#%d [%s] persona coach (not assist), style=%s", j.ID, mode, describeStyle(modeCfg, mode)))
 		lo, hi := modeCfg.ModeWordRange(mode)
 		maxWords := lo + rand.Intn(hi-lo+1)
@@ -677,11 +715,13 @@ func (e *Engine) runJob(ctx context.Context, j protocol.Job) {
 		if err == nil {
 			// Show what actually came back, so a "why nothing spoken?" is answerable from the log.
 			e.debug(fmt.Sprintf("#%d [%s] maxWords=%d, raw reply: %s", j.ID, mode, maxWords, truncateDebug(res.Raw, 300)))
-			if line := strings.TrimSpace(res.Text); line != "" {
-				text = line
+			line, speak := e.enforceReply(ctx, coach, j.Text, gameCtx, hist, maxWords,
+				styleFor(modeCfg, mode), profileFor(modeCfg), enf, res, fmt.Sprintf("#%d [%s]", j.ID, mode))
+			if speak && strings.TrimSpace(line) != "" {
+				text = strings.TrimSpace(line)
 				whisperAction = "reply"
-				whisperText = line
-				e.logGame(mode, "to", line)
+				whisperText = text
+				e.logGame(mode, "to", text)
 			} else {
 				whisperAction = "skip"
 				e.logGame(mode, "to", "(nothing to say)")
@@ -700,7 +740,17 @@ func (e *Engine) runJob(ctx context.Context, j protocol.Job) {
 			e.debug(fmt.Sprintf("#%d [%s] context %d bytes", j.ID, mode, len(gameCtx)))
 		}
 		sys := protocol.SystemPrompt(gameCtx, e.Primer, protocol.CoachNone, protocol.Style{})
-		text, err = e.LLM.Chat(ctx, sys, j.Text, hist)
+		// Tool calling is opt-in: when enabled, the model may ask for a web search
+		// before answering, and the bridge runs it and feeds the results back.
+		llmCfg := e.configSnapshot().LLM
+		if llmCfg.WebSearch {
+			sys += webSearchHint
+			tools := []llm.Tool{websearch.Tool()}
+			e.debug(fmt.Sprintf("#%d [%s] web search enabled (tool calling)", j.ID, mode))
+			text, err = e.LLM.ChatTools(ctx, sys, j.Text, hist, tools, 4)
+		} else {
+			text, err = e.LLM.Chat(ctx, sys, j.Text, hist)
+		}
 	}
 	if err != nil {
 		e.Log(fmt.Sprintf("error #%d: %v", j.ID, err))
@@ -756,6 +806,69 @@ func jobChannel(j protocol.Job) string {
 	}
 }
 
+// webSearchHint is appended to the assist prompt when tool calling is enabled, so
+// the model knows it can check the web instead of answering from memory.
+const webSearchHint = `
+
+You have a web_search tool. Use it whenever the answer depends on current facts — stock prices, news, scores, dates, patch notes, anything that changes over time — instead of guessing. Search once or twice at most, then answer. If a search fails or returns nothing useful, say plainly that you could not check; never present a guessed or remembered number as if it were current.`
+
+// enforceFor turns the shared enforcement settings into protocol.Enforce. One block
+// applies to every auto-reply mode (whisper, party, say).
+func enforceFor(cfg config.Config) protocol.Enforce {
+	noRepeat, pct, banned, skip, onViolation := cfg.Enforcement()
+	return protocol.Enforce{
+		NoRepeat:     noRepeat,
+		RepeatMaxPct: pct,
+		Banned:       banned,
+		SkipLines:    skip,
+		OnViolation:  onViolation,
+	}
+}
+
+// enforceReply applies the post-generation checks for one persona reply. It returns
+// the line to speak and whether to speak it at all (false = stay silent / skip).
+// The action comes from the mode's On violation setting: retry once (default), drop
+// the line, or speak it anyway. A retry costs one extra API call and only happens
+// when a check actually fires.
+func (e *Engine) enforceReply(ctx context.Context, coach protocol.Coach, incoming, gameCtx string,
+	hist []llm.Message, maxWords int, style protocol.Style, profile protocol.Profile,
+	enf protocol.Enforce, res autochat.Result, logID string) (string, bool) {
+
+	line := strings.TrimSpace(res.Text)
+	if !enf.Enabled() || line == "" {
+		return line, line != ""
+	}
+	reason := enf.Check(line, incoming)
+	if reason == "" {
+		return line, true
+	}
+	e.debug(fmt.Sprintf("%s enforcement: rejected %q — %s", logID, truncateDebug(line, 120), reason))
+	if enf.Action() == protocol.ViolationDrop {
+		return "", false
+	}
+	if enf.Action() == protocol.ViolationSpeak {
+		return line, true
+	}
+
+	retry, err := autochat.DecideRetry(ctx, e.LLM, coach, incoming, gameCtx, hist, maxWords, style, profile, line, reason)
+	if err != nil {
+		e.Log(fmt.Sprintf("%s enforcement retry failed: %v — keeping the first line", logID, err))
+		return line, true
+	}
+	second := strings.TrimSpace(retry.Text)
+	if second == "" {
+		return line, true
+	}
+	if reason2 := enf.Check(second, incoming); reason2 != "" {
+		e.debug(fmt.Sprintf("%s enforcement: retry still violates — %s", logID, reason2))
+		if enf.Action() == protocol.ViolationDrop {
+			return "", false
+		}
+	}
+	e.debug(fmt.Sprintf("%s enforcement: retry accepted: %s", logID, truncateDebug(retry.Raw, 200)))
+	return second, true
+}
+
 // styleFor turns the settings-UI dropdowns and the Rules box for a mode into a
 // protocol.Style.
 func styleFor(cfg config.Config, mode string) protocol.Style {
@@ -766,7 +879,8 @@ func styleFor(cfg config.Config, mode string) protocol.Style {
 		Characteristics: characteristics,
 		Slang:           slang,
 		Rules:           cfg.ModeRules(mode),
-		Beliefs:         cfg.ModeBeliefs(mode),
+		MasterRules:     cfg.Rules,
+		Beliefs:         cfg.Beliefs,
 	}
 }
 

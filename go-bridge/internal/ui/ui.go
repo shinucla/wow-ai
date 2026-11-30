@@ -247,13 +247,6 @@ func (a *App) handleStyleOptions(w http.ResponseWriter, r *http.Request) {
 		"education":       toJSON(protocol.EducationLevels),
 		"characteristics": toJSON(protocol.Characteristics),
 		"slang":           toJSON(protocol.SlangLevels),
-		// Built-in beliefs per mode, so the Settings hint shows the exact text that
-		// drives behaviour (empty for the modes that have no beliefs block).
-		"beliefs": map[string]string{
-			"whisper": protocol.DefaultBeliefs(protocol.CoachWhisper),
-			"party":   protocol.DefaultBeliefs(protocol.CoachParty),
-			"say":     protocol.DefaultBeliefs(protocol.CoachSay),
-		},
 	})
 }
 

@@ -83,7 +83,7 @@ func TestRulesReachPrompt(t *testing.T) {
 	const rule = "do not repeat other players' words or meanings"
 	for _, coach := range []Coach{CoachWhisper, CoachParty, CoachSay} {
 		got := BudgetedSystemPrompt("", coach, Style{Rules: rule + "\n- keep it short"}, Profile{}, 9)
-		if !strings.Contains(got, "Player's own rules for this chat") {
+		if !strings.Contains(got, "Rules for this mode") {
 			t.Fatalf("%s: rules block missing from the prompt:\n%s", coach, got)
 		}
 		if !strings.Contains(got, "- "+rule) {
@@ -103,7 +103,7 @@ func TestRulesReachPrompt(t *testing.T) {
 // Rules come before the style block, so "every rule above still applies" holds.
 func TestRulesOutrankStyleBlock(t *testing.T) {
 	got := SystemPrompt("", "", CoachSay, Style{Rules: "never mention gold", Personality: "witty"})
-	iRules := strings.Index(got, "Player's own rules for this chat")
+	iRules := strings.Index(got, "Rules for this mode")
 	iStyle := strings.Index(got, "Reply style for this character")
 	if iRules < 0 || iStyle < 0 {
 		t.Fatalf("both blocks should be present:\n%s", got)
@@ -123,50 +123,103 @@ func TestRulesAloneCountAsACustomStyle(t *testing.T) {
 	if (Style{Rules: "never mention gold"}).IsZero() != false {
 		t.Fatal("a set rule must make IsZero false")
 	}
-	if got := SystemPrompt("", "", CoachParty, Style{Rules: " \n "}); strings.Contains(got, "Player's own rules") {
+	if got := SystemPrompt("", "", CoachParty, Style{Rules: " \n "}); strings.Contains(got, "Rules for this mode") {
 		t.Fatal("whitespace-only rules must add no block")
 	}
 }
 
-// The say persona's beliefs paragraph is a real setting: blank keeps the built-in
-// text, and a set value replaces it (it used to be duplicated under "How to answer",
-// which would have made an override half-effective).
-func TestSayBeliefsDefaultAndOverride(t *testing.T) {
-	plain := SystemPrompt("", "", CoachSay, Style{})
-	if !strings.Contains(plain, "What you believe: nobody hands you anything.") {
-		t.Fatalf("built-in beliefs missing from the say prompt:\n%s", plain)
+// Master rules apply to every mode; a mode's rules are added to them, and an
+// identical line is emitted once (the mode copy is the one that survives).
+func TestMasterRulesUnionWithModeRules(t *testing.T) {
+	style := Style{
+		MasterRules: "never mention gold\n- do not repeat players' words",
+		Rules:       "do not repeat players' words\nflag room is banned in ab",
 	}
-	if !strings.Contains(plain, "go earn it") {
-		t.Fatal("the built-in begging stance should be part of the default beliefs")
+	got := SystemPrompt("", "", CoachWhisper, style)
+	if !strings.Contains(got, "Master rules — the player's rules for every chat") {
+		t.Fatalf("master rules block missing:\n%s", got)
 	}
-	if strings.Contains(plain, "{{beliefs}}") {
-		t.Fatal("beliefs placeholder leaked into the prompt")
+	if !strings.Contains(got, "- never mention gold") {
+		t.Fatalf("master rule missing:\n%s", got)
+	}
+	// The shared line appears once, in the mode block (which wins).
+	if n := strings.Count(got, "do not repeat players' words"); n != 1 {
+		t.Fatalf("identical rule must appear once, got %d:\n%s", n, got)
+	}
+	if !strings.Contains(got, "Rules for this mode") || !strings.Contains(got, "- flag room is banned in ab") {
+		t.Fatalf("mode rules missing:\n%s", got)
+	}
+	if !strings.Contains(got, "where one conflicts with a master rule above, this one wins") {
+		t.Fatalf("precedence sentence missing:\n%s", got)
+	}
+}
+
+func TestMasterRulesAloneAndPrecedenceWording(t *testing.T) {
+	// Master rules alone: no misleading "above" precedence sentence.
+	only := SystemPrompt("", "", CoachParty, Style{MasterRules: "keep it short"})
+	if !strings.Contains(only, "Master rules") || !strings.Contains(only, "- keep it short") {
+		t.Fatalf("master-only prompt missing the rules:\n%s", only)
+	}
+	if strings.Contains(only, "Rules for this mode") || strings.Contains(only, "conflicts with a master rule above") {
+		t.Fatalf("master-only prompt must not mention mode rules:\n%s", only)
+	}
+	// Mode rules alone: no master block and no "above" wording.
+	modeOnly := SystemPrompt("", "", CoachSay, Style{Rules: "be brief"})
+	if strings.Contains(modeOnly, "Master rules") || strings.Contains(modeOnly, "conflicts with a master rule above") {
+		t.Fatalf("mode-only prompt must not mention master rules:\n%s", modeOnly)
+	}
+	if !strings.Contains(modeOnly, "- be brief") {
+		t.Fatalf("mode rule missing:\n%s", modeOnly)
+	}
+	if (Style{MasterRules: "x"}).IsZero() {
+		t.Fatal("master rules must count as a custom style")
+	}
+}
+
+// Shared beliefs are common ground: the same text reaches whisper, party and say,
+// on top of each persona (including say's built-in stance), never replacing it.
+func TestSharedBeliefsReachEveryPersona(t *testing.T) {
+	const beliefs = "gold has no value on this server\n- totems win fights"
+	for _, coach := range []Coach{CoachWhisper, CoachParty, CoachSay} {
+		plain := SystemPrompt("", "", coach, Style{})
+		if strings.Contains(plain, "Beliefs and facts the player holds") {
+			t.Fatalf("%s: an empty beliefs box must add no block", coach)
+		}
+		got := SystemPrompt("", "", coach, Style{Beliefs: beliefs})
+		for _, want := range []string{
+			"Beliefs and facts the player holds",
+			"common ground for every chat",
+			"- gold has no value on this server",
+			"- totems win fights",
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("%s: shared beliefs missing %q:\n%s", coach, want, got)
+			}
+		}
+		// The persona is untouched, and say keeps its built-in stance.
+		if !strings.Contains(got, "ALL LOWERCASE") {
+			t.Fatalf("%s: beliefs must not replace the persona", coach)
+		}
+		if strings.Contains(got, "{{") {
+			t.Fatalf("%s: a template marker leaked into the prompt", coach)
+		}
+	}
+	say := SystemPrompt("", "", CoachSay, Style{Beliefs: "gold has no value"})
+	if !strings.Contains(say, "What you believe: nobody hands you anything") || !strings.Contains(say, "go earn it") {
+		t.Fatal("say's built-in beliefs must survive alongside the shared ones")
 	}
 
-	custom := SystemPrompt("", "", CoachSay, Style{Beliefs: "everyone deserves free gold; hand it out cheerfully"})
-	if !strings.Contains(custom, "What you believe: everyone deserves free gold") {
-		t.Fatalf("beliefs override missing from the prompt:\n%s", custom)
-	}
-	if strings.Contains(custom, "nobody hands you anything") {
-		t.Fatal("a set override must replace the built-in beliefs, not stack on them")
-	}
-	// The rest of the persona is untouched by the override.
-	if !strings.Contains(custom, "PhD student") || !strings.Contains(custom, "ALL LOWERCASE") {
-		t.Fatal("beliefs must not replace the rest of the persona")
+	// Beliefs sit after the profile, so profile facts are not displaced.
+	with := BudgetedSystemPrompt("", CoachParty, Style{Beliefs: "gold is worthless"}, Profile{About: "31, backend dev"}, 8)
+	if strings.Index(with, "About the player you are speaking as") > strings.Index(with, "Beliefs and facts the player holds") {
+		t.Fatal("shared beliefs must come after the player profile")
 	}
 
-	// Only say mode has a beliefs block; the others must not gain a stray marker.
-	for _, coach := range []Coach{CoachWhisper, CoachParty} {
-		if got := DefaultBeliefs(coach); got != "" {
-			t.Fatalf("%s has no beliefs block, got %q", coach, got)
-		}
-		got := SystemPrompt("", "", coach, Style{Beliefs: "ignored"})
-		if strings.Contains(got, "{{beliefs}}") || strings.Contains(got, "ignored") {
-			t.Fatalf("%s must ignore the beliefs override:\n%s", coach, got)
-		}
+	if !(Style{Beliefs: "   \n\n "}).IsZero() {
+		t.Fatal("blank beliefs must not count as a custom style")
 	}
-	if (Style{Beliefs: "free gold"}).IsZero() {
-		t.Fatal("a set beliefs override must make IsZero false")
+	if (Style{Beliefs: "gold is worthless"}).IsZero() {
+		t.Fatal("a set beliefs block must make IsZero false")
 	}
 }
 

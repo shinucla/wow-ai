@@ -3,7 +3,6 @@ package ui
 import (
 	"encoding/json"
 	"net/http/httptest"
-	"strings"
 	"testing"
 )
 
@@ -24,7 +23,6 @@ func TestStyleOptionsEndpoint(t *testing.T) {
 		Education       []map[string]string `json:"education"`
 		Characteristics []map[string]string `json:"characteristics"`
 		Slang           []map[string]string `json:"slang"`
-		Beliefs         map[string]string   `json:"beliefs"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decoding response: %v", err)
@@ -43,13 +41,4 @@ func TestStyleOptionsEndpoint(t *testing.T) {
 		t.Fatalf("first personality should be the empty default, got %q", body.Personalities[0].Key)
 	}
 
-	// The say persona's built-in beliefs are shown in Settings, so they must be
-	// served from the prompt builder itself; the other modes have none.
-	if !strings.Contains(body.Beliefs["say"], "go earn it") {
-		t.Fatalf(`say beliefs default missing from style-options: %q`, body.Beliefs["say"])
-	}
-	if body.Beliefs["whisper"] != "" || body.Beliefs["party"] != "" {
-		t.Fatalf("only say mode has beliefs, got whisper=%q party=%q",
-			body.Beliefs["whisper"], body.Beliefs["party"])
-	}
 }

@@ -186,30 +186,40 @@ func (c *Client) chatAnthropic(ctx context.Context, cfg config.LLMConfig, system
 }
 
 func (c *Client) postJSON(ctx context.Context, url string, headers map[string]string, body interface{}, parse func([]byte) (string, error)) (string, error) {
-	data, err := json.Marshal(body)
+	raw, err := c.postJSONRaw(ctx, url, headers, body)
 	if err != nil {
 		return "", err
 	}
+	return parse(raw)
+}
+
+// postJSONRaw sends a JSON request and returns the response body on 2xx. The tool
+// loop needs the raw bytes to read tool_calls / tool_use blocks.
+func (c *Client) postJSONRaw(ctx context.Context, url string, headers map[string]string, body interface{}) ([]byte, error) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(res.Body)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if res.StatusCode >= 300 {
-		return "", fmt.Errorf("HTTP %d: %s", res.StatusCode, truncate(string(raw), 400))
+		return nil, fmt.Errorf("HTTP %d: %s", res.StatusCode, truncate(string(raw), 400))
 	}
-	return parse(raw)
+	return raw, nil
 }
 
 func truncate(s string, n int) string {

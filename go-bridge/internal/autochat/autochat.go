@@ -7,6 +7,7 @@ package autochat
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/chelinho139/wow-ai/go-bridge/internal/llm"
 	"github.com/chelinho139/wow-ai/go-bridge/internal/protocol"
@@ -32,12 +33,29 @@ type Result struct {
 // profile is the player's "Myself" reference material.
 // An empty Text means there was nothing usable to say, and the caller stays quiet.
 func Decide(ctx context.Context, client Chatter, coach protocol.Coach, incoming, gameCtx string, history []llm.Message, maxWords int, style protocol.Style, profile protocol.Profile) (Result, error) {
+	return decide(ctx, client, coach, incoming, gameCtx, history, maxWords, style, profile, "")
+}
+
+// DecideRetry is Decide plus one correction pass: the bridge's enforcement layer
+// rejected previous for reason, so the system prompt says what went wrong and asks
+// for a different line. Used at most once per turn, only when a check fires.
+func DecideRetry(ctx context.Context, client Chatter, coach protocol.Coach, incoming, gameCtx string, history []llm.Message, maxWords int, style protocol.Style, profile protocol.Profile, previous, reason string) (Result, error) {
+	note := "Correction: your previous line (" + strings.TrimSpace(previous) + ") was rejected because it " +
+		reason + ". Write a different line that does not have that problem."
+	return decide(ctx, client, coach, incoming, gameCtx, history, maxWords, style, profile, note)
+}
+
+func decide(ctx context.Context, client Chatter, coach protocol.Coach, incoming, gameCtx string, history []llm.Message, maxWords int, style protocol.Style, profile protocol.Profile, correction string) (Result, error) {
 	switch coach {
 	case protocol.CoachWhisper, protocol.CoachParty, protocol.CoachSay:
 	default:
 		return Result{}, fmt.Errorf("autochat.Decide: coach %q not allowed (whisper, party or say only)", coach)
 	}
-	raw, err := client.Chat(ctx, protocol.BudgetedSystemPrompt(gameCtx, coach, style, profile, maxWords), incoming, history)
+	sys := protocol.BudgetedSystemPrompt(gameCtx, coach, style, profile, maxWords)
+	if correction != "" {
+		sys += "\n\n" + correction
+	}
+	raw, err := client.Chat(ctx, sys, incoming, history)
 	if err != nil {
 		return Result{}, err
 	}

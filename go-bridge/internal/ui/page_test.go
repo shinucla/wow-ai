@@ -35,8 +35,15 @@ func TestPageTemplateRendersTabs(t *testing.T) {
 		`id="whisperRules"`,
 		`id="partyRules"`,
 		`id="sayRules"`,
-		`id="sayBeliefs"`,
-		`id="sayBeliefsDefault"`,
+		// Enforcement lives once, on the LLM tab, for every auto-reply mode.
+		`id="enforceNoRepeat"`,
+		`id="repeatMaxPct"`,
+		`id="banned"`,
+		`id="skipLines"`,
+		`id="onViolation"`,
+		`id="webSearch"`,
+		`id="beliefs"`,
+		`id="rules"`,
 		`id="sayReplyChance"`,
 		`id="partyReplyChance"`,
 		`id="whisperReplyChance"`,
@@ -58,10 +65,24 @@ func TestPageTemplateRendersTabs(t *testing.T) {
 		// otherwise they would show stale values and never reach config.json.
 		`rules: $(mode + 'Rules').value`,
 		`$(mode + 'Rules').value = m.rules || ''`,
-		// Same for the say-only Beliefs box, which must stay absent on the other tabs.
-		`s.beliefs = beliefs.value`,
-		`beliefs.value = m.beliefs || ''`,
-		`def.textContent = (opts.beliefs || {})[mode] || ''`,
+		// Shared beliefs live on the LLM tab and must round-trip.
+		`$('beliefs').value = c.beliefs || '';`,
+		`cur.beliefs = $('beliefs').value;`,
+		`$('rules').value = c.rules || '';`,
+		`cur.rules = $('rules').value;`,
+		// Web search is opt-in and must round-trip or it can never be enabled.
+		`$('webSearch').checked = !!llm.webSearch;`,
+		`cur.llm.webSearch = $('webSearch').checked;`,
+		// The shared enforcement block must round-trip, or the bridge would never
+		// see what the user configured.
+		`const enf = c.enforce || {};`,
+		`cur.enforce = {`,
+		`skipLines: $('skipLines').value,`,
+		// The log must follow new lines only when the reader is at the bottom, so
+		// scrolling up to read history is not undone by the next poll.
+		`const follow = logPinnedToBottom(log);`,
+		`log.scrollTop = follow ? log.scrollHeight : keptTop;`,
+		`function logPinnedToBottom(el) {`,
 		`value="deepseek"`,
 	} {
 		if !strings.Contains(page, want) {
