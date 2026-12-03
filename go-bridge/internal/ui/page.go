@@ -703,7 +703,9 @@ $('btn-probe').onclick = async () => {
   }
   await refresh();
 };
-$('btn-inject').onclick = async () => {
+// injectNow is shared by the Inject button and Enter in the text box, so the two
+// paths can never send different bodies.
+const injectNow = async () => {
   const text = $('inject-text').value.trim();
   if (!text) return;
   const res = await fetch('/api/inject', {
@@ -724,6 +726,13 @@ $('btn-inject').onclick = async () => {
   $('inject-text').value = '';
   await refresh();
 };
+$('btn-inject').onclick = injectNow;
+$('inject-text').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    injectNow();
+  }
+});
 
 // Ctrl/Cmd+A inside the log selects the log, not the whole page. A focused
 // textarea already does this, but keeping it explicit also covers WebView hosts

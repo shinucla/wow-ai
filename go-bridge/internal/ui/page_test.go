@@ -61,6 +61,9 @@ func TestPageTemplateRendersTabs(t *testing.T) {
 		`mode: $('inject-mode').value`,
 		`from: $('inject-from').value.trim()`,
 		`self: $('inject-self').value.trim()`,
+		// Enter in the inject box does the same thing as the button.
+		`$('inject-text').addEventListener('keydown'`,
+		`e.key === 'Enter' && !e.shiftKey`,
 		`id="whisperEnabled"`,
 		`id="partyEnabled"`,
 		`id="whisperPersonality"`,
