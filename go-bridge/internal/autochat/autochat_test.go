@@ -21,6 +21,64 @@ func (s *stubChat) Chat(_ context.Context, system, user string, _ []llm.Message)
 	return s.raw, nil
 }
 
+// stubToolChat records whether the tool path was used instead of plain Chat.
+type stubToolChat struct {
+	raw       string
+	sys       string
+	usedTools bool
+	tools     int
+	rounds    int
+}
+
+func (s *stubToolChat) Chat(_ context.Context, system, user string, _ []llm.Message) (string, error) {
+	s.sys = system
+	return s.raw, nil
+}
+
+func (s *stubToolChat) ChatTools(_ context.Context, system, _ string, _ []llm.Message, tools []llm.Tool, rounds int, _ bool) (string, error) {
+	s.sys = system
+	s.usedTools = true
+	s.tools = len(tools)
+	s.rounds = rounds
+	return s.raw, nil
+}
+
+// The persona path must use tool calling when the bridge enables it, and the hint
+// that goes with the tools must reach the system prompt.
+func TestDecideToolsUsesChatTools(t *testing.T) {
+	s := &stubToolChat{raw: `{"text":"nvda is up"}`}
+	tool := llm.Tool{Name: "web_search", Run: func(context.Context, string) (string, error) { return "ok", nil }}
+	r, err := autochat.DecideTools(context.Background(), s, protocol.CoachSay, "1: Bob: nvda?",
+		"", nil, 10, protocol.Style{}, protocol.Profile{}, []llm.Tool{tool}, "\n\nUse the web.", 4, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.usedTools || s.tools != 1 || s.rounds != 4 {
+		t.Fatalf("tool path not used: %+v", s)
+	}
+	if !strings.Contains(s.sys, "Use the web.") {
+		t.Fatalf("tool hint missing from the system prompt:\n%s", s.sys)
+	}
+	if r.Text != "nvda is up" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// Without tools the plain Chat path is used, so the no-tool prompt is unchanged.
+func TestDecideWithoutToolsUsesChat(t *testing.T) {
+	s := &stubToolChat{raw: `{"text":"hi"}`}
+	if _, err := autochat.DecideTools(context.Background(), s, protocol.CoachParty, "Bob: hi",
+		"", nil, 0, protocol.Style{}, protocol.Profile{}, nil, "\n\nignored", 4, false); err != nil {
+		t.Fatal(err)
+	}
+	if s.usedTools {
+		t.Fatal("no tools configured must not use the tool path")
+	}
+	if strings.Contains(s.sys, "ignored") {
+		t.Fatalf("the hint must only be added when tools are enabled:\n%s", s.sys)
+	}
+}
+
 func TestDecideWhisper(t *testing.T) {
 	s := &stubChat{raw: `{"text":"yo"}`}
 	r, err := autochat.Decide(context.Background(), s, protocol.CoachWhisper, "hi", "", nil, 0, protocol.Style{}, protocol.Profile{})

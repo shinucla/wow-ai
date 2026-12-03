@@ -52,6 +52,15 @@ func TestPageTemplateRendersTabs(t *testing.T) {
 		`id="partyMinWords"`,
 		`id="partyMaxWords"`,
 		`id="sayCollectSeconds"`,
+		// The Inject test picks a mode and both player names, and the log must be a
+		// textarea so a selection survives the status refresh.
+		`id="inject-mode"`,
+		`id="inject-from"`,
+		`id="inject-self"`,
+		`<textarea class="log" id="log" readonly`,
+		`mode: $('inject-mode').value`,
+		`from: $('inject-from').value.trim()`,
+		`self: $('inject-self').value.trim()`,
 		`id="whisperEnabled"`,
 		`id="partyEnabled"`,
 		`id="whisperPersonality"`,

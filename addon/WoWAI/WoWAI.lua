@@ -763,6 +763,18 @@ local function MarkAcked(id)
 	NotedBridge()
 end
 
+-- The highest message id already in a chat's history. Used as the say "already
+-- spoken up to here" mark for chats saved before lastSayId existed, so an old
+-- cached reply is not replayed as a new answer.
+local function NewestHistoryId(c)
+	local newest = 0
+	for _, m in ipairs(c.history or {}) do
+		local id = tonumber(m.id)
+		if id and id > newest then newest = id end
+	end
+	return newest
+end
+
 -- Dispatch a list of reply records to the chats waiting for them.
 -- Ignore replies tagged for another multi-client instance.
 local function ApplyReplies(replies)
@@ -778,9 +790,16 @@ local function ApplyReplies(replies)
 				-- An empty sayText means it chose to stay quiet this round; either way
 				-- the wait for this batch is over. Speak each new answer only once.
 				if run.sayWaitId == r.id then run.sayWaitId = nil end
-				if r.sayText and r.sayText ~= "" and r.id ~= c.lastSayId then
+				-- Ids only grow, so speak strictly-newer replies: comparing for
+				-- inequality would re-speak an older cached reply and then ping-pong
+				-- between the last two answers on every poll.
+				local spokenUpTo = tonumber(c.lastSayId) or NewestHistoryId(c)
+				if r.sayText and r.sayText ~= "" and (tonumber(r.id) or 0) > spokenUpTo then
 					matched = true
 					c.lastSayId = r.id
+					-- Answers can finish out of order (a tool call in between). Keep
+					-- polling briefly for an older batch's line.
+					run.sayGrace = GetTime() + 30
 					WoWAI.DeliverSay(r.sayText)
 					AddHistory(c, "assistant", r.sayText, r.id, nil, r.agent)
 					if db.activeChat ~= c.id then
@@ -858,6 +877,16 @@ local function TryLoadSlot(why)
 	local name = FreeSlot()
 	if not name then
 		run.slotsExhausted = true
+		-- Say it out loud once: from here until a reload, replies written by the
+		-- bridge can never be read, so silence would look like the bot ignoring you.
+		if not run.slotsWarned then
+			run.slotsWarned = true
+			local c = ActiveChat and ActiveChat()
+			if c then
+				AddHistory(c, "system", "Reply slots are used up for this session — replies will not be delivered until you /reload (or click Refresh).")
+				WoWAI.Render()
+			end
+		end
 		WoWAI.ArmAutoRefresh()
 		WoWAI.UpdateStatus()
 		return
@@ -973,7 +1002,7 @@ local function Tick()
 		RefreshStrip()
 		WoWAI.UpdateStatus()
 	end
-	local hasSay = run.sayWaitId ~= nil
+	local hasSay = run.sayWaitId ~= nil or (run.sayGrace and GetTime() < run.sayGrace)
 	if not AnyPending() and not hasSay then return end
 	local moved = false
 	for _, c in ipairs(db.chats) do
@@ -986,7 +1015,7 @@ local function Tick()
 			return
 		end
 	end
-	if hasSay and CheckSignal("sig", run.sayWaitId) then
+	if run.sayWaitId and CheckSignal("sig", run.sayWaitId) then
 		TryLoadSlot("signal")
 		return
 	end
@@ -1653,6 +1682,7 @@ function WoWAI.SendSay(line)
 	run.polls = 0
 	-- Remember the newest say record so a signal for it can pull the reply early.
 	run.sayWaitId = id
+	run.sayGrace = GetTime() + 30
 	ScheduleNextPoll()
 	RefreshStrip()
 end

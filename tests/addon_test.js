@@ -866,6 +866,42 @@ test('auto-say puts each /say line on the strip at once, then speaks the answer 
   assert.equal(vm.num('#STUB.whispers'), 1);
 });
 
+test('auto-say speaks each cached answer once, never ping-pongs between two', () => {
+  const vm = newVM();
+  login(vm);
+  connect(vm);
+  vm.run('SlashCmdList.WOWAI("autosay on")');
+  vm.run('STUB.FireEvent("CHAT_MSG_SAY", "what is the capital of France?", "Bob")');
+  const rec = stripRecords(vm).find(r => r.text === 'Bob: what is the capital of France?');
+  const chatId = vm.evaluate('WoWAIDB.chats[2].id');
+
+  // The bridge keeps recent replies, so a poll can contain several at once.
+  const slot = (id) => `{ now = time(), cwd = "", replies = {
+    { chat = "${chatId}", id = ${id}, status = "done", sayText = "one", agent = "api" },
+    { chat = "${chatId}", id = ${id + 1}, status = "done", sayText = "two", agent = "api" } } }`;
+  nextSlot(vm, slot(rec.id));
+  vm.run('STUB.now = STUB.now + 6; STUB.Tick()');
+  assert.equal(vm.num('#STUB.whispers'), 2, 'both new answers are spoken');
+  assert.equal(vm.evaluate('STUB.whispers[1].msg'), 'one');
+  assert.equal(vm.evaluate('STUB.whispers[2].msg'), 'two');
+
+  // Polling again with the same cached replies must not re-speak either one.
+  nextSlot(vm, slot(rec.id));
+  vm.run('STUB.now = STUB.now + 6; STUB.Tick()');
+  nextSlot(vm, slot(rec.id));
+  vm.run('STUB.now = STUB.now + 6; STUB.Tick()');
+  assert.equal(vm.num('#STUB.whispers'), 2, 'cached replies are not replayed');
+
+  // A genuinely newer answer is still spoken, exactly once.
+  nextSlot(vm, `{ now = time(), cwd = "", replies = {
+    { chat = "${chatId}", id = ${rec.id + 1}, status = "done", sayText = "two", agent = "api" },
+    { chat = "${chatId}", id = ${rec.id + 2}, status = "done", sayText = "three", agent = "api" } } }`);
+  vm.run('STUB.now = STUB.now + 6; STUB.Tick()');
+  assert.equal(vm.num('#STUB.whispers'), 3, 'the new answer is spoken');
+  assert.equal(vm.evaluate('STUB.whispers[3].msg'), 'three');
+  assert.equal(Number(vm.evaluate('WoWAIDB.chats[2].lastSayId')), rec.id + 2);
+});
+
 test('a dropped say batch (quiet reply) ends the wait without speaking', () => {
   const vm = newVM();
   login(vm);

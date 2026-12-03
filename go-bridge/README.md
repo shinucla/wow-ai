@@ -97,7 +97,7 @@ Settings → **LLM** → **Allow web search (tool calling)**. When enabled, the 
 - The model can search up to 4 times per reply, and the system prompt tells it to say plainly when it could not check rather than invent a number.
 - Works on the OpenAI-compatible path (OpenAI, DeepSeek `deepseek-chat`) and on Anthropic models that support tool calling. `deepseek-reasoner` does not.
 - Off by default: each search is an extra API round trip and a few seconds.
-- The whisper/party/say personas never call tools — they must answer in one short line.
+- All modes can use it: the in-game chat, and the whisper, party and say auto-replies. A turn that searches takes a few seconds longer; the spoken line is still one short message.
 
 Try it in-game with something like *"what is nvidia trading at right now?"*.
 

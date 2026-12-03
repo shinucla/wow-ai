@@ -55,7 +55,7 @@ func TestChatToolsOpenAILoop(t *testing.T) {
 
 	var seen []string
 	out, err := testClient(srv.URL).ChatTools(context.Background(), "sys", "nvda?", nil,
-		[]Tool{searchTool(&seen)}, 4)
+		[]Tool{searchTool(&seen)}, 4, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestChatToolsAnthropicLoop(t *testing.T) {
 		Provider: "anthropic", BaseURL: srv.URL, APIKey: "k", Model: "claude", MaxTokens: 256,
 	}, "")
 	var seen []string
-	out, err := c.ChatTools(context.Background(), "sys", "nvda?", nil, []Tool{searchTool(&seen)}, 4)
+	out, err := c.ChatTools(context.Background(), "sys", "nvda?", nil, []Tool{searchTool(&seen)}, 4, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestChatToolsErrorIsFedBack(t *testing.T) {
 	tool := Tool{Name: "web_search", Run: func(context.Context, string) (string, error) {
 		return "", context.DeadlineExceeded
 	}}
-	out, err := testClient(srv.URL).ChatTools(context.Background(), "", "q", nil, []Tool{tool}, 4)
+	out, err := testClient(srv.URL).ChatTools(context.Background(), "", "q", nil, []Tool{tool}, 4, false)
 	if err != nil {
 		t.Fatalf("tool errors must not fail the turn: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestChatToolsWithoutToolsFallsBack(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	out, err := testClient(srv.URL).ChatTools(context.Background(), "", "hi", nil, nil, 4)
+	out, err := testClient(srv.URL).ChatTools(context.Background(), "", "hi", nil, nil, 4, false)
 	if err != nil || out != "plain" || call != 1 {
 		t.Fatalf("out=%q err=%v calls=%d", out, err, call)
 	}
@@ -181,7 +181,7 @@ func TestChatToolsStopsAtRoundLimit(t *testing.T) {
 	defer srv.Close()
 
 	tool := Tool{Name: "web_search", Run: func(context.Context, string) (string, error) { return "r", nil }}
-	out, err := testClient(srv.URL).ChatTools(context.Background(), "", "q", nil, []Tool{tool}, 2)
+	out, err := testClient(srv.URL).ChatTools(context.Background(), "", "q", nil, []Tool{tool}, 2, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,10 +193,41 @@ func TestChatToolsStopsAtRoundLimit(t *testing.T) {
 	}
 }
 
+// force makes the first model call demand a tool, and only the first.
+func TestChatToolsForceFirstRound(t *testing.T) {
+	var bodies []string
+	call := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		call++
+		if call == 1 {
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"tool_calls":[
+				{"id":"c1","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"x\"}"}}]}}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"done"}}]}`))
+	}))
+	defer srv.Close()
+
+	var seen []string
+	out, err := testClient(srv.URL).ChatTools(context.Background(), "", "nvda price?", nil,
+		[]Tool{searchTool(&seen)}, 4, true)
+	if err != nil || out != "done" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+	if !strings.Contains(bodies[0], `"tool_choice":"required"`) {
+		t.Fatalf("first round must force tool use:\n%s", bodies[0])
+	}
+	if strings.Contains(bodies[1], `"tool_choice"`) {
+		t.Fatalf("only the first round should be forced:\n%s", bodies[1])
+	}
+}
+
 // The empty-key guard still applies on the tool path.
 func TestChatToolsNeedsAPIKey(t *testing.T) {
 	c := New(config.LLMConfig{Provider: "openai", Model: "m"}, "")
-	if _, err := c.ChatTools(context.Background(), "", "q", nil, []Tool{searchTool(new([]string))}, 4); err == nil {
+	if _, err := c.ChatTools(context.Background(), "", "q", nil, []Tool{searchTool(new([]string))}, 4, false); err == nil {
 		t.Fatal("an empty API key must be rejected")
 	}
 }

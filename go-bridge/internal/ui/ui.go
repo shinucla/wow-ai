@@ -199,6 +199,9 @@ func max(a, b int) int {
 func (a *App) handleInject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Text     string `json:"text"`
+		Mode     string `json:"mode"`
+		From     string `json:"from"`
+		Self     string `json:"self"`
 		Chat     string `json:"chat"`
 		Instance int    `json:"instance"`
 	}
@@ -223,12 +226,14 @@ func (a *App) handleInject(w http.ResponseWriter, r *http.Request) {
 		}
 		a.appendDebug("auto-started for inject")
 	}
-	id, err := a.Eng.Inject(body.Text, inst)
+	id, err := a.Eng.Inject(bridge.InjectOptions{
+		Text: body.Text, Mode: body.Mode, From: body.From, Self: body.Self, Instance: inst,
+	})
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	writeJSON(w, map[string]interface{}{"ok": "injected", "id": id, "instance": inst})
+	writeJSON(w, map[string]interface{}{"ok": "injected", "id": id, "instance": inst, "mode": body.Mode})
 }
 
 // handleStyleOptions serves the personality/education/characteristics/slang catalogs

@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -109,8 +110,10 @@ func (e *Engine) ensureLanes() {
 		if e.lanes[i] != nil {
 			continue
 		}
+		pub := publish.New(e.Cfg.AddonDir, i, e.Cfg.Slots, e.Cfg.DefaultCwd, agent, e.Cfg.AgentIDs(), e.Cfg.ProgressWriteMs)
+		pub.Log = e.Log // a failed slot write must be visible, not a silent drop
 		e.lanes[i] = &lane{
-			pub: publish.New(e.Cfg.AddonDir, i, e.Cfg.Slots, e.Cfg.DefaultCwd, agent, e.Cfg.AgentIDs(), e.Cfg.ProgressWriteMs),
+			pub: pub,
 			sig: &signals.Writer{
 				AddonDir:    e.Cfg.AddonDir,
 				Instance:    i,
@@ -335,28 +338,91 @@ func truncateDebug(s string, n int) string {
 	return s[:n] + "…"
 }
 
-// Inject simulates a strip message for one instance (testing).
-// Each call gets a fresh message id so repeats are not silently dropped.
-func (e *Engine) Inject(text string, instance int) (int, error) {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return 0, fmt.Errorf("text required")
+// InjectOptions describes one simulated strip message for the Status tab's
+// Inject test and the -inject CLI flag.
+type InjectOptions struct {
+	Text     string // message body
+	Mode     string // assist (default), say, whisper or party
+	From     string // player who spoke, prefixed the way the addon does
+	Self     string // the player's own character, sent as game context
+	Instance int    // 1-based client instance; 0 means 1
+}
+
+// InjectMode derives the strip flag for a mode name, so the simulated line takes
+// the same dispatch path the addon's line would. Unknown names are assist.
+func InjectMode(mode string) (flag, name string) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "say":
+		return "s", "say"
+	case "whisper":
+		return "w", "whisper"
+	case "party":
+		return "p", "party"
+	default:
+		return "", "assist"
 	}
+}
+
+// injectPayload renders the wire record for one simulated line. It is separate
+// from Inject so tests can check the record parses back into the same mode
+// without starting an engine.
+func injectPayload(id int, o InjectOptions) (payload, mode string) {
+	text := strings.TrimSpace(o.Text)
+	instance := o.Instance
 	if instance <= 0 {
 		instance = 1
 	}
+	// The addon sends "Name: line" for /say, so a simulated say line has to carry
+	// the speaker too or the model cannot tell two players apart.
+	if from := strings.TrimSpace(o.From); from != "" {
+		text = from + ": " + text
+	}
+
+	flag, mode := InjectMode(o.Mode)
+	flags := []string{}
+	if flag != "" {
+		flags = append(flags, flag)
+	}
+	flags = append(flags, fmt.Sprintf("i=%d", instance))
+
+	// Self name rides as game context, which is how a real client tells the
+	// bridge who the persona is. Empty means "use whatever the instance last sent".
+	ctxLine := ""
+	if self := strings.TrimSpace(o.Self); self != "" {
+		ctxLine = "Character: " + self
+		flags = append(flags, "c")
+	}
+
+	payload = fmt.Sprintf("inject\x1ftest\x1f%d\x1f\x1f%s\x1fTest\x1f", id, strings.Join(flags, ";"))
+	if ctxLine != "" {
+		payload += ctxLine + "\x1f"
+	}
+	return payload + text, mode
+}
+
+// Inject simulates a strip message for one instance (testing).
+// Each call gets a fresh message id so repeats are not silently dropped.
+func (e *Engine) Inject(o InjectOptions) (int, error) {
+	if strings.TrimSpace(o.Text) == "" {
+		return 0, fmt.Errorf("text required")
+	}
+	instance := o.Instance
+	if instance <= 0 {
+		instance = 1
+	}
+
 	e.mu.Lock()
 	e.injectN++
 	id := e.injectN
 	e.mu.Unlock()
 
-	payload := fmt.Sprintf("inject\x1ftest\x1f%d\x1f\x1fi=%d\x1fTest\x1f%s", id, instance, text)
+	payload, mode := injectPayload(id, o)
 	jobs := protocol.JobsFromStrip(id, payload)
 	if len(jobs) == 0 {
 		e.debug("inject: payload did not parse into a job")
 		return 0, fmt.Errorf("payload did not parse")
 	}
-	e.debug(fmt.Sprintf("inject #%d i%d", id, instance))
+	e.debug(fmt.Sprintf("inject #%d i%d [%s] from=%q self=%q", id, instance, mode, o.From, o.Self))
 	ctx := context.Background()
 	for _, j := range jobs {
 		if j.Instance <= 0 {
@@ -513,9 +579,17 @@ func (e *Engine) flushSay(ctx context.Context) {
 
 // dropSay clears the addon's wait for this batch without speaking anything, so it
 // stops polling for an answer that will never come.
-func (e *Engine) dropSay(inst int) {
+func (e *Engine) dropSay(inst int) { e.dropSayReply(inst, 0) }
+
+// dropSayReply clears a say batch without speaking. replyID is the id of the batch
+// being dropped; 0 means "use the newest collected line", which is only safe before
+// any model call. Passing the batch's own id keeps a drop for an older batch from
+// clearing the addon's wait on a newer line.
+func (e *Engine) dropSayReply(inst, replyID int) {
 	e.mu.Lock()
-	replyID := e.sayID[inst]
+	if replyID == 0 {
+		replyID = e.sayID[inst]
+	}
 	chatID := e.sayChat[inst]
 	e.mu.Unlock()
 	if replyID == 0 {
@@ -545,6 +619,17 @@ func (e *Engine) runSay(ctx context.Context, inst int, lines []string) {
 	sayCfg := e.configSnapshot()
 	enf := enforceFor(sayCfg)
 
+	// Take this batch's ids NOW: an 8-second tool call is plenty of time for the
+	// next say line to arrive, and a reply or a drop must stay tagged to the batch
+	// it belongs to (a newer tag clears the addon's wait for a line we didn't answer).
+	e.mu.Lock()
+	gameCtx := e.context[inst]
+	key := fmt.Sprintf("say:%d", inst)
+	replyID := e.sayID[inst]
+	chatID := e.sayChat[inst]
+	hist := append([]llm.Message(nil), e.history[key]...)
+	e.mu.Unlock()
+
 	// Skip lines first: a rule like "never reply to addon cast messages" must be
 	// exact, so it is enforced here instead of asking the model to stay quiet.
 	kept := make([]string, 0, len(lines))
@@ -557,7 +642,7 @@ func (e *Engine) runSay(ctx context.Context, inst int, lines []string) {
 	}
 	if len(kept) == 0 {
 		e.debug(fmt.Sprintf("say i%d: every line was filtered by the skip rules — no reply", inst))
-		e.dropSay(inst)
+		e.dropSayReply(inst, replyID)
 		return
 	}
 	lines = kept
@@ -568,20 +653,18 @@ func (e *Engine) runSay(ctx context.Context, inst int, lines []string) {
 	}
 	prompt := strings.TrimRight(b.String(), "\n")
 
-	e.mu.Lock()
-	gameCtx := e.context[inst]
-	key := fmt.Sprintf("say:%d", inst)
-	replyID := e.sayID[inst]
-	chatID := e.sayChat[inst]
-	hist := append([]llm.Message(nil), e.history[key]...)
-	e.mu.Unlock()
-
 	// Random word target each turn (min..max from settings) so replies vary
 	// instead of all matching. It goes into the prompt as a soft rule; the reply is
 	// never clipped here, so a line that runs slightly long keeps its ending.
 	lo, hi := sayCfg.ModeWordRange("say")
 	maxWords := lo + rand.Intn(hi-lo+1)
-	res, err := autochat.Decide(ctx, e.LLM, protocol.CoachSay, prompt, gameCtx, hist, maxWords, styleFor(sayCfg, "say"), profileFor(sayCfg))
+	tools, toolHint := webToolsFor(sayCfg)
+	force := len(tools) > 0 && lookupIntent(prompt)
+	if len(tools) > 0 {
+		e.debug(fmt.Sprintf("say i%d: web search enabled (tool calling), forced=%v", inst, force))
+	}
+	res, err := autochat.DecideTools(ctx, e.LLM, protocol.CoachSay, prompt, gameCtx, hist, maxWords,
+		styleFor(sayCfg, "say"), profileFor(sayCfg), tools, toolHint, 4, force)
 	if err != nil {
 		e.Log(fmt.Sprintf("say error i%d: %v", inst, err))
 		return
@@ -593,9 +676,9 @@ func (e *Engine) runSay(ctx context.Context, inst int, lines []string) {
 		styleFor(sayCfg, "say"), profileFor(sayCfg), enf, res, fmt.Sprintf("say i%d", inst))
 	if !speak || strings.TrimSpace(text) == "" {
 		e.logGame("say", "to", "(nothing to say)")
-		if !speak {
-			e.dropSay(inst)
-		}
+		// Tell the addon this batch is done either way, tagged with THIS batch's id,
+		// so it stops waiting without cancelling a newer line.
+		e.dropSayReply(inst, replyID)
 		return
 	}
 	e.logGame("say", "to", text)
@@ -711,7 +794,13 @@ func (e *Engine) runJob(ctx context.Context, j protocol.Job) {
 		lo, hi := modeCfg.ModeWordRange(mode)
 		maxWords := lo + rand.Intn(hi-lo+1)
 		var res autochat.Result
-		res, err = autochat.Decide(ctx, e.LLM, coach, j.Text, gameCtx, hist, maxWords, styleFor(modeCfg, mode), profileFor(modeCfg))
+		tools, toolHint := webToolsFor(modeCfg)
+		force := len(tools) > 0 && lookupIntent(j.Text)
+		if len(tools) > 0 {
+			e.debug(fmt.Sprintf("#%d [%s] web search enabled (tool calling), forced=%v", j.ID, mode, force))
+		}
+		res, err = autochat.DecideTools(ctx, e.LLM, coach, j.Text, gameCtx, hist, maxWords,
+			styleFor(modeCfg, mode), profileFor(modeCfg), tools, toolHint, 4, force)
 		if err == nil {
 			// Show what actually came back, so a "why nothing spoken?" is answerable from the log.
 			e.debug(fmt.Sprintf("#%d [%s] maxWords=%d, raw reply: %s", j.ID, mode, maxWords, truncateDebug(res.Raw, 300)))
@@ -742,12 +831,12 @@ func (e *Engine) runJob(ctx context.Context, j protocol.Job) {
 		sys := protocol.SystemPrompt(gameCtx, e.Primer, protocol.CoachNone, protocol.Style{})
 		// Tool calling is opt-in: when enabled, the model may ask for a web search
 		// before answering, and the bridge runs it and feeds the results back.
-		llmCfg := e.configSnapshot().LLM
-		if llmCfg.WebSearch {
-			sys += webSearchHint
-			tools := []llm.Tool{websearch.Tool()}
-			e.debug(fmt.Sprintf("#%d [%s] web search enabled (tool calling)", j.ID, mode))
-			text, err = e.LLM.ChatTools(ctx, sys, j.Text, hist, tools, 4)
+		tools, toolHint := webToolsFor(e.configSnapshot())
+		force := len(tools) > 0 && lookupIntent(j.Text)
+		if len(tools) > 0 {
+			sys += toolHint
+			e.debug(fmt.Sprintf("#%d [%s] web search enabled (tool calling), forced=%v", j.ID, mode, force))
+			text, err = e.LLM.ChatTools(ctx, sys, j.Text, hist, tools, 4, force)
 		} else {
 			text, err = e.LLM.Chat(ctx, sys, j.Text, hist)
 		}
@@ -810,7 +899,24 @@ func jobChannel(j protocol.Job) string {
 // the model knows it can check the web instead of answering from memory.
 const webSearchHint = `
 
-You have a web_search tool. Use it whenever the answer depends on current facts — stock prices, news, scores, dates, patch notes, anything that changes over time — instead of guessing. Search once or twice at most, then answer. If a search fails or returns nothing useful, say plainly that you could not check; never present a guessed or remembered number as if it were current.`
+You have a web_search tool. Use it whenever the answer depends on current facts — stock prices, news, scores, dates, patch notes, anything that changes over time — instead of guessing. Search BEFORE you answer, in the same turn: never say you will check, look it up or get back to them later, and never promise a follow-up. Search once or twice at most, then answer in the one line or reply you were asked for. If a search fails or returns nothing useful, say plainly that you could not check; never present a guessed or remembered number as if it were current.`
+
+// webToolsFor returns the tools a mode may call plus the prompt hint that goes with
+// them. Empty when web search is off, so the no-tool path stays byte-identical.
+func webToolsFor(cfg config.Config) ([]llm.Tool, string) {
+	if !cfg.LLM.WebSearch {
+		return nil, ""
+	}
+	return []llm.Tool{websearch.Tool()}, webSearchHint
+}
+
+// lookupRE spots lines that ask for something that changes over time. When one of
+// these arrives with web search on, the first model call is forced to use the tool,
+// because a persona model otherwise loves to answer "hold on, pulling it up" and
+// never search.
+var lookupRE = regexp.MustCompile(`(?i)\b(stock|stocks|share price|shares|price|prices|exchange rate|exchange rates|currency|currencies|market|markets|crypto|bitcoin|ethereum|score|scores|news|headline|headlines|weather|forecast|latest|current|right now|today'?s|patch notes|release date|who won)\b`)
+
+func lookupIntent(text string) bool { return lookupRE.MatchString(text) }
 
 // enforceFor turns the shared enforcement settings into protocol.Enforce. One block
 // applies to every auto-reply mode (whisper, party, say).

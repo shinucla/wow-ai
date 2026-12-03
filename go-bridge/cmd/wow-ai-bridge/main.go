@@ -53,7 +53,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		id, err := eng.Inject(*inject, 1)
+		id, err := eng.Inject(bridge.InjectOptions{Text: *inject})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

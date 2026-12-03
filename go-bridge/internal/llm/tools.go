@@ -66,8 +66,9 @@ func execTool(ctx context.Context, tools []Tool, call toolCall) string {
 
 // ChatTools is Chat with tool calling. The model may ask for a tool; the bridge runs
 // it and sends the result back, up to rounds model calls. With no tools it behaves
-// exactly like Chat.
-func (c *Client) ChatTools(ctx context.Context, system, user string, history []Message, tools []Tool, rounds int) (string, error) {
+// exactly like Chat. force makes the first model call require a tool (tool_choice
+// "required"/"any"), so a lookup question cannot come back as "let me check later".
+func (c *Client) ChatTools(ctx context.Context, system, user string, history []Message, tools []Tool, rounds int, force bool) (string, error) {
 	cfg := c.snapshot()
 	if strings.TrimSpace(cfg.APIKey) == "" {
 		return "", fmt.Errorf("API key is empty — set it in Settings")
@@ -79,9 +80,9 @@ func (c *Client) ChatTools(ctx context.Context, system, user string, history []M
 		rounds = defaultToolRounds
 	}
 	if strings.EqualFold(cfg.Provider, "anthropic") {
-		return c.chatToolsAnthropic(ctx, cfg, system, user, history, tools, rounds)
+		return c.chatToolsAnthropic(ctx, cfg, system, user, history, tools, rounds, force)
 	}
-	return c.chatToolsOpenAI(ctx, cfg, system, user, history, tools, rounds)
+	return c.chatToolsOpenAI(ctx, cfg, system, user, history, tools, rounds, force)
 }
 
 // --- OpenAI-compatible (also DeepSeek and openai-compatible endpoints) ---
@@ -114,7 +115,7 @@ type oaToolResponse struct {
 	} `json:"error"`
 }
 
-func (c *Client) chatToolsOpenAI(ctx context.Context, cfg config.LLMConfig, system, user string, history []Message, tools []Tool, rounds int) (string, error) {
+func (c *Client) chatToolsOpenAI(ctx context.Context, cfg config.LLMConfig, system, user string, history []Message, tools []Tool, rounds int, force bool) (string, error) {
 	msgs := make([]oaToolMessage, 0, len(history)+3)
 	if system != "" {
 		msgs = append(msgs, oaToolMessage{Role: "system", Content: system})
@@ -150,13 +151,17 @@ func (c *Client) chatToolsOpenAI(ctx context.Context, cfg config.LLMConfig, syst
 	}
 
 	var lastText string
-	for range rounds {
+	for round := range rounds {
 		body := map[string]any{
 			"model":       cfg.Model,
 			"messages":    msgs,
 			"max_tokens":  cfg.MaxTokens,
 			"temperature": cfg.Temperature,
 			"tools":       toolSpecs,
+		}
+		// Force the search on the first round when the line looks like a lookup.
+		if force && round == 0 {
+			body["tool_choice"] = "required"
 		}
 		raw, err := c.postJSONRaw(ctx, base+"/chat/completions", map[string]string{
 			"Authorization": "Bearer " + cfg.APIKey,
@@ -217,7 +222,7 @@ type anToolResponse struct {
 	} `json:"error"`
 }
 
-func (c *Client) chatToolsAnthropic(ctx context.Context, cfg config.LLMConfig, system, user string, history []Message, tools []Tool, rounds int) (string, error) {
+func (c *Client) chatToolsAnthropic(ctx context.Context, cfg config.LLMConfig, system, user string, history []Message, tools []Tool, rounds int, force bool) (string, error) {
 	msgs := make([]anToolMessage, 0, len(history)+3)
 	for _, h := range history {
 		role := "user"
@@ -250,12 +255,15 @@ func (c *Client) chatToolsAnthropic(ctx context.Context, cfg config.LLMConfig, s
 	}
 
 	var lastText string
-	for range rounds {
+	for round := range rounds {
 		body := map[string]any{
 			"model":      cfg.Model,
 			"max_tokens": cfg.MaxTokens,
 			"messages":   msgs,
 			"tools":      toolSpecs,
+		}
+		if force && round == 0 {
+			body["tool_choice"] = map[string]any{"type": "any"}
 		}
 		if system != "" {
 			body["system"] = system

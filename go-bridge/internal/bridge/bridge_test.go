@@ -249,6 +249,92 @@ func TestWebSearchToolIsOptIn(t *testing.T) {
 	}
 }
 
+// Web search must reach the persona modes too, not just the in-game assistant.
+func TestWebSearchReachesPersonaModes(t *testing.T) {
+	fake := &fakeLLM{}
+	srv := fake.server()
+	defer srv.Close()
+	e, _ := newTestEngine(t, srv.URL)
+	e.Cfg.LLM.WebSearch = true
+
+	// say
+	e.Cfg.Modes.Say.ReplyChance = config.Int(100)
+	e.dispatch(context.Background(), sayJob(1, "what is the nvda close today?"))
+	e.flushSay(context.Background())
+	deadline := time.Now().Add(3 * time.Second)
+	for fake.calls() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	sayBody := fake.lastBody()
+	if !strings.Contains(sayBody, `"web_search"`) {
+		t.Fatalf("say mode must offer the web_search tool:\n%s", sayBody)
+	}
+	if !strings.Contains(sayBody, "never say you will check") {
+		t.Fatalf("the tool hint must reach the say prompt:\n%s", sayBody)
+	}
+
+	// whisper
+	e.Cfg.Modes.Whisper.ReplyChance = config.Int(100)
+	e.runJob(context.Background(), whisperJob(2, "what is nvda at?"))
+	if body := fake.lastBody(); !strings.Contains(body, `"web_search"`) {
+		t.Fatalf("whisper mode must offer the web_search tool:\n%s", body)
+	}
+}
+
+// A lookup question must force a tool call instead of a "hold on, pulling it up"
+// filler answer; ordinary chat must not force anything.
+func TestLookupIntentForcesToolUse(t *testing.T) {
+	fake := &fakeLLM{}
+	srv := fake.server()
+	defer srv.Close()
+	e, _ := newTestEngine(t, srv.URL)
+	e.Cfg.LLM.WebSearch = true
+	e.Cfg.Modes.Say.ReplyChance = config.Int(100)
+
+	e.dispatch(context.Background(), sayJob(1, "what is the stock price of major tech companies today"))
+	e.flushSay(context.Background())
+	deadline := time.Now().Add(3 * time.Second)
+	for fake.calls() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if body := fake.lastBody(); !strings.Contains(body, `"tool_choice":"required"`) {
+		t.Fatalf("a lookup question must force the tool:\n%s", body)
+	}
+
+	e.dispatch(context.Background(), sayJob(2, "hey, how is it going"))
+	e.flushSay(context.Background())
+	deadline = time.Now().Add(3 * time.Second)
+	for fake.calls() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if body := fake.lastBody(); strings.Contains(body, `"tool_choice"`) {
+		t.Fatalf("ordinary chat must not force a tool:\n%s", body)
+	}
+}
+
+// A drop for one say batch must signal that batch's id, never the newer line's id:
+// the newer one is what the addon is currently waiting for.
+func TestDropSayKeepsItsOwnID(t *testing.T) {
+	e, dir := newTestEngine(t, "http://127.0.0.1:1")
+	e.mu.Lock()
+	e.sayID[1] = 2 // a newer line has already been collected
+	e.sayChat[1] = "saychat"
+	e.mu.Unlock()
+
+	e.dropSayReply(1, 1)
+
+	sig := func(id int) string {
+		n := protocol.SlotNumber(id, 5)
+		return filepath.Join(dir, "WoWAI", "i01", "sig", protocol.Pad3(n)+".wav")
+	}
+	if _, err := os.Stat(sig(1)); err != nil {
+		t.Fatalf("the dropped batch must be signalled: %v", err)
+	}
+	if _, err := os.Stat(sig(2)); err == nil {
+		t.Fatal("a drop for batch 1 must not signal the newer id 2")
+	}
+}
+
 // A normal chat job must still be answered at once: say collection must not gate it.
 func TestChatJobIsUnaffectedBySayCollection(t *testing.T) {
 	fake := &fakeLLM{}
@@ -671,5 +757,127 @@ func TestPartyReplyChanceDefaultAsksModel(t *testing.T) {
 	}
 	if fake.calls() != 1 {
 		t.Fatalf("party at 100%% should ask the model, got %d calls", fake.calls())
+	}
+}
+
+// The Status tab's Inject test has to produce the same wire record the addon
+// would, so a test run exercises the real mode path rather than the assist one.
+func TestInjectPayloadCarriesModeSpeakerAndSelf(t *testing.T) {
+	cases := []struct {
+		mode string
+		want protocol.Coach
+	}{
+		{"", protocol.CoachNone},
+		{"assist", protocol.CoachNone},
+		{"say", protocol.CoachSay},
+		{"whisper", protocol.CoachWhisper},
+		{"party", protocol.CoachParty},
+		{"SAY", protocol.CoachSay},
+		{"nonsense", protocol.CoachNone},
+	}
+	for _, c := range cases {
+		payload, mode := injectPayload(7, InjectOptions{
+			Text: "hello there", Mode: c.mode, From: "Brataa", Self: "Kevington", Instance: 2,
+		})
+		jobs := protocol.JobsFromStrip(7, payload)
+		if len(jobs) != 1 {
+			t.Fatalf("mode %q: got %d jobs, want 1", c.mode, len(jobs))
+		}
+		j := jobs[0]
+		if got := j.CoachFor(); got != c.want {
+			t.Errorf("mode %q: coach = %v, want %v", c.mode, got, c.want)
+		}
+		if j.Text != "Brataa: hello there" {
+			t.Errorf("mode %q: text = %q", c.mode, j.Text)
+		}
+		if j.Ctx != "Character: Kevington" {
+			t.Errorf("mode %q: ctx = %q", c.mode, j.Ctx)
+		}
+		if j.Instance != 2 {
+			t.Errorf("mode %q: instance = %d, want 2", c.mode, j.Instance)
+		}
+		if c.mode == "say" && mode != "say" || c.mode == "" && mode != "assist" {
+			t.Errorf("mode %q: reported %q", c.mode, mode)
+		}
+	}
+}
+
+// With no speaker and no self name the record must stay the plain 7-field one
+// the old inject produced, so the bridge falls back to the last known context.
+func TestInjectPayloadWithoutExtras(t *testing.T) {
+	payload, _ := injectPayload(1, InjectOptions{Text: "plain line"})
+	jobs := protocol.JobsFromStrip(1, payload)
+	if len(jobs) != 1 {
+		t.Fatalf("got %d jobs, want 1", len(jobs))
+	}
+	j := jobs[0]
+	if j.Text != "plain line" || j.Ctx != "" || j.Instance != 1 || j.CoachFor() != protocol.CoachNone {
+		t.Errorf("job = %+v", j)
+	}
+}
+
+// An injected say line must go through the real collector, carrying the speaker
+// label and the self name the Status tab supplied.
+func TestInjectSayReachesCollectorWithSpeakerAndSelf(t *testing.T) {
+	fake := &fakeLLM{}
+	srv := fake.server()
+	defer srv.Close()
+	e, _ := newTestEngine(t, srv.URL)
+	e.Cfg.Modes.Say.ReplyChance = config.Int(100)
+
+	if _, err := e.Inject(InjectOptions{
+		Text: "you are a bot", Mode: "say", From: "Brataa", Self: "Kev",
+	}); err != nil {
+		t.Fatalf("inject: %v", err)
+	}
+	if got := e.context[1]; got != "Character: Kev" {
+		t.Fatalf("context = %q, want the self name", got)
+	}
+	if len(e.sayBuf[1]) != 1 || e.sayBuf[1][0] != "Brataa: you are a bot" {
+		t.Fatalf("say buffer = %q", e.sayBuf[1])
+	}
+
+	e.flushSay(context.Background())
+	deadline := time.Now().Add(3 * time.Second)
+	for fake.calls() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := fake.calls(); got != 1 {
+		t.Fatalf("expected one LLM call after the flush, got %d", got)
+	}
+	if p := fake.lastPrompt(); !strings.Contains(p, "Brataa: you are a bot") {
+		t.Fatalf("prompt lost the speaker:\n%s", p)
+	}
+	if sys := fake.lastSystem(); !strings.Contains(sys, "Character: Kev") {
+		t.Fatalf("system prompt lost the self name:\n%s", sys)
+	}
+}
+
+// Whisper injection must take the persona path (not assist) and still carry the
+// speaker and the self name.
+func TestInjectWhisperReachesPersona(t *testing.T) {
+	fake := &fakeLLM{}
+	srv := fake.server()
+	defer srv.Close()
+	e, _ := newTestEngine(t, srv.URL)
+
+	if _, err := e.Inject(InjectOptions{
+		Text: "why did you ninja that", Mode: "whisper", From: "Khd", Self: "Kev",
+	}); err != nil {
+		t.Fatalf("inject: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for fake.calls() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if fake.calls() != 1 {
+		t.Fatalf("expected one LLM call, got %d", fake.calls())
+	}
+	if p := fake.lastPrompt(); !strings.Contains(p, "Khd: why did you ninja that") {
+		t.Fatalf("prompt lost the speaker:\n%s", p)
+	}
+	if sys := fake.lastSystem(); !strings.Contains(sys, "Character: Kev") {
+		t.Fatalf("system prompt lost the self name:\n%s", sys)
 	}
 }

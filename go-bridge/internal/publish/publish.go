@@ -12,19 +12,29 @@ import (
 
 // Publisher writes instance-scoped Inbox.lua and WoWAI_I##S###/Inbox.lua atomically.
 type Publisher struct {
-	AddonDir  string
-	Instance  int // 1-based
-	Slots     int
-	Cwd       string
-	Agent     string
-	Agents    []string
+	AddonDir string
+	Instance int // 1-based
+	Slots    int
+	Cwd      string
+	Agent    string
+	Agents   []string
+
+	// Log reports write failures (nil = silent). The bridge passes its UI logger so
+	// a locked/unreachable AddonDir shows up instead of silently dropping replies.
+	Log func(string)
 
 	mu         sync.Mutex
-	live       map[string]protocol.Reply
+	live       map[string]protocol.Reply // key: chat#id, so replies can't overwrite each other
+	order      []string                  // insertion order of live keys, oldest first
 	lastWrite  time.Time
 	throttleMs int
 	timer      *time.Timer
 }
+
+// maxLiveReplies bounds the reply cache written to every slot. The addon ignores
+// entries it has already handled, so keeping a few dozen recent replies is safe and
+// means two answers arriving close together are both delivered.
+const maxLiveReplies = 60
 
 func New(addonDir string, instance, slots int, cwd, agent string, agents []string, throttleMs int) *Publisher {
 	if throttleMs <= 0 {
@@ -66,25 +76,36 @@ func (p *Publisher) Refresh() error {
 		p.timer.Stop()
 		p.timer = nil
 	}
-	return p.writeNow()
+	err := p.writeNow()
+	if err != nil && p.Log != nil {
+		p.Log("publish: " + err.Error())
+	}
+	return err
 }
 
 func (p *Publisher) Publish(key string, r protocol.Reply, urgent bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r.Instance = p.Instance
-	p.live[key] = r
+	// Keep every outstanding reply: one slot per chat used to mean a newer answer
+	// silently replaced an older one that the addon had not read yet.
+	slot := fmt.Sprintf("%s#%d", r.Chat, r.ID)
+	if _, ok := p.live[slot]; !ok {
+		p.order = append(p.order, slot)
+	}
+	p.live[slot] = r
+	p.pruneLocked()
 	if urgent {
 		if p.timer != nil {
 			p.timer.Stop()
 			p.timer = nil
 		}
-		_ = p.writeNow()
+		p.writeLocked()
 		return
 	}
 	wait := time.Duration(p.throttleMs)*time.Millisecond - time.Since(p.lastWrite)
 	if wait <= 0 {
-		_ = p.writeNow()
+		p.writeLocked()
 		return
 	}
 	if p.timer == nil {
@@ -92,8 +113,24 @@ func (p *Publisher) Publish(key string, r protocol.Reply, urgent bool) {
 			p.mu.Lock()
 			defer p.mu.Unlock()
 			p.timer = nil
-			_ = p.writeNow()
+			p.writeLocked()
 		})
+	}
+}
+
+// pruneLocked drops the oldest cached replies past the cap.
+func (p *Publisher) pruneLocked() {
+	for len(p.order) > maxLiveReplies {
+		oldest := p.order[0]
+		p.order = p.order[1:]
+		delete(p.live, oldest)
+	}
+}
+
+// writeLocked writes the cache and reports failures through Log.
+func (p *Publisher) writeLocked() {
+	if err := p.writeNow(); err != nil && p.Log != nil {
+		p.Log("publish: " + err.Error())
 	}
 }
 
@@ -102,12 +139,13 @@ func (p *Publisher) writeNow() error {
 		return fmt.Errorf("addonDir is empty")
 	}
 	p.lastWrite = time.Now()
-	records := make([]protocol.Reply, 0, len(p.live))
-	for _, r := range p.live {
-		records = append(records, r)
-	}
-	if len(records) > 30 {
-		records = records[len(records)-30:]
+	// Deterministic order: oldest first, newest last, so a cap (if ever hit) drops
+	// the oldest instead of a map-iteration coin flip.
+	records := make([]protocol.Reply, 0, len(p.order))
+	for _, k := range p.order {
+		if r, ok := p.live[k]; ok {
+			records = append(records, r)
+		}
 	}
 	opts := protocol.LuaOpts{
 		Now:    time.Now(),

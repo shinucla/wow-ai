@@ -63,6 +63,9 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!DOCTYPE html>
     padding: 0.75rem 1rem; height: 420px; overflow: auto;
     font: 12.5px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word;
   }
+  /* The log is a read-only textarea so lines can be selected and copied; it has to
+     stretch like the div it replaced instead of taking the form-textarea sizing. */
+  textarea.log { width: 100%; box-sizing: border-box; resize: vertical; }
   .form-grid { display: grid; gap: 0.85rem; }
   label { display: grid; gap: 0.3rem; color: var(--muted); font-size: 0.85rem; }
   input, select, textarea {
@@ -110,10 +113,19 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!DOCTYPE html>
       <button class="btn secondary" id="btn-probe" type="button">Probe capture</button>
     </div>
     <div class="row">
-      <input id="inject-text" placeholder="Inject test message (no game capture)" style="flex:1;min-width:200px"/>
+      <select id="inject-mode" title="Which mode the injected line runs through">
+        <option value="assist">assist</option>
+        <option value="say">say</option>
+        <option value="whisper">whisper</option>
+        <option value="party">party</option>
+      </select>
+      <input id="inject-from" placeholder="From (player speaking)" style="flex:0 1 180px;min-width:110px"/>
+      <input id="inject-self" placeholder="Me (your character)" style="flex:0 1 170px;min-width:110px"/>
+      <input id="inject-text" placeholder="Inject test message (no game capture)" style="flex:1;min-width:180px"/>
       <button class="btn secondary" id="btn-inject" type="button">Inject</button>
     </div>
-    <div class="log" id="log"></div>
+    <p class="hint">From is prefixed to the line the way the addon sends /say. Me becomes the character in the game context. say mode answers after the say collection window, so the reply lands a few seconds later.</p>
+    <textarea class="log" id="log" readonly spellcheck="false" wrap="soft"></textarea>
   </section>
 
   <form id="settings" autocomplete="off">
@@ -179,7 +191,7 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!DOCTYPE html>
           <input name="webSearch" id="webSearch" type="checkbox"/>
           Allow web search (tool calling)
         </label>
-        <p class="hint">When on, the model may call the bridge's <code>web_search</code> tool before answering, so current facts (stock prices, news, scores) are looked up instead of guessed. Each search costs an extra API round trip. Works with OpenAI, DeepSeek and Anthropic models that support tool calling; used by the in-game chat, not by the whisper/party/say personas.</p>
+        <p class="hint">When on, the model may call the bridge's <code>web_search</code> tool before answering, so current facts (stock prices, news, scores) are looked up instead of guessed. Each search costs an extra API round trip. Works with OpenAI, DeepSeek and Anthropic models that support tool calling. Used by the in-game chat and by the whisper, party and say auto-replies; a turn that needs a lookup takes a few seconds longer, and the spoken line is still one short message.</p>
         <p class="hint">DeepSeek: models are <code>deepseek-chat</code> (fast) and <code>deepseek-reasoner</code> (slower, deeper). Keys are stored in your user config file (mode 0600). Prefer OS credential stores for production later.</p>
         <div class="section-title">Master rules (all modes)</div>
         <label>Master rules
@@ -488,7 +500,29 @@ async function refresh() {
   const log = $('log');
   const follow = logPinnedToBottom(log);
   const keptTop = log.scrollTop;
-  log.textContent = (s.logs || []).join('\n');
+  // The log is a read-only textarea so the reader can select and copy lines.
+  // Writing .value resets the selection, so keep it across a refresh — otherwise a
+  // selection made before the next 1.5 s poll disappears mid-copy.
+  const prev = log.value;
+  const next = (s.logs || []).join('\n');
+  if (prev !== next) {
+    const selStart = log.selectionStart, selEnd = log.selectionEnd, selDir = log.selectionDirection;
+    // Once the 500-line buffer rolls over, lines are dropped from the front and
+    // every offset shifts. Realign on the last line that was already there.
+    let shift = 0;
+    if (prev && !next.startsWith(prev)) {
+      const lastLine = prev.slice(prev.lastIndexOf('\n') + 1);
+      const at = lastLine ? next.lastIndexOf(lastLine) : -1;
+      if (at >= 0) shift = at - (prev.length - lastLine.length);
+    }
+    log.value = next;
+    if (document.activeElement === log) {
+      const len = next.length;
+      const start = Math.min(Math.max(selStart + shift, 0), len);
+      const end = Math.min(Math.max(selEnd + shift, 0), len);
+      log.setSelectionRange(start, end, selDir);
+    }
+  }
   log.scrollTop = follow ? log.scrollHeight : keptTop;
   $('cfg-path').textContent = 'Config: ' + (s.cfgPath || '');
   $('btn-start').disabled = s.running;
@@ -675,7 +709,12 @@ $('btn-inject').onclick = async () => {
   const res = await fetch('/api/inject', {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({text}),
+    body: JSON.stringify({
+      text,
+      mode: $('inject-mode').value,
+      from: $('inject-from').value.trim(),
+      self: $('inject-self').value.trim(),
+    }),
   });
   if (!res.ok) {
     alert('Inject failed: ' + (await res.text()));
@@ -685,6 +724,16 @@ $('btn-inject').onclick = async () => {
   $('inject-text').value = '';
   await refresh();
 };
+
+// Ctrl/Cmd+A inside the log selects the log, not the whole page. A focused
+// textarea already does this, but keeping it explicit also covers WebView hosts
+// that hand the shortcut to the page first.
+$('log').addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+    e.preventDefault();
+    $('log').select();
+  }
+});
 
 (async () => {
   await fillStyleSelects();

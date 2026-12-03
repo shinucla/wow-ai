@@ -18,6 +18,12 @@ type Chatter interface {
 	Chat(ctx context.Context, system, user string, history []llm.Message) (string, error)
 }
 
+// ToolChatter is the tool-calling half of *llm.Client. DecideTools uses it when the
+// bridge enables tools; a plain Chatter keeps working for the no-tool path.
+type ToolChatter interface {
+	ChatTools(ctx context.Context, system, user string, history []llm.Message, tools []llm.Tool, rounds int, force bool) (string, error)
+}
+
 // Result is one persona reply after the model responds.
 type Result struct {
 	Text  string // the line to speak; "" means the model produced nothing usable
@@ -33,7 +39,16 @@ type Result struct {
 // profile is the player's "Myself" reference material.
 // An empty Text means there was nothing usable to say, and the caller stays quiet.
 func Decide(ctx context.Context, client Chatter, coach protocol.Coach, incoming, gameCtx string, history []llm.Message, maxWords int, style protocol.Style, profile protocol.Profile) (Result, error) {
-	return decide(ctx, client, coach, incoming, gameCtx, history, maxWords, style, profile, "")
+	return decide(ctx, client, coach, incoming, gameCtx, history, maxWords, style, profile, "", nil, "", 0, false)
+}
+
+// DecideTools is Decide with tool calling: the model may call one of tools before it
+// answers (web search, for example), and extraSystem is appended to the system
+// prompt (the bridge's "use the tool, never promise to check later" hint). Rounds
+// force makes the first model call require a tool. bounds the model calls; <= 0
+// uses the client default.
+func DecideTools(ctx context.Context, client Chatter, coach protocol.Coach, incoming, gameCtx string, history []llm.Message, maxWords int, style protocol.Style, profile protocol.Profile, tools []llm.Tool, extraSystem string, rounds int, force bool) (Result, error) {
+	return decide(ctx, client, coach, incoming, gameCtx, history, maxWords, style, profile, "", tools, extraSystem, rounds, force)
 }
 
 // DecideRetry is Decide plus one correction pass: the bridge's enforcement layer
@@ -42,20 +57,35 @@ func Decide(ctx context.Context, client Chatter, coach protocol.Coach, incoming,
 func DecideRetry(ctx context.Context, client Chatter, coach protocol.Coach, incoming, gameCtx string, history []llm.Message, maxWords int, style protocol.Style, profile protocol.Profile, previous, reason string) (Result, error) {
 	note := "Correction: your previous line (" + strings.TrimSpace(previous) + ") was rejected because it " +
 		reason + ". Write a different line that does not have that problem."
-	return decide(ctx, client, coach, incoming, gameCtx, history, maxWords, style, profile, note)
+	return decide(ctx, client, coach, incoming, gameCtx, history, maxWords, style, profile, note, nil, "", 0, false)
 }
 
-func decide(ctx context.Context, client Chatter, coach protocol.Coach, incoming, gameCtx string, history []llm.Message, maxWords int, style protocol.Style, profile protocol.Profile, correction string) (Result, error) {
+func decide(ctx context.Context, client Chatter, coach protocol.Coach, incoming, gameCtx string, history []llm.Message, maxWords int, style protocol.Style, profile protocol.Profile, correction string, tools []llm.Tool, extraSystem string, rounds int, force bool) (Result, error) {
 	switch coach {
 	case protocol.CoachWhisper, protocol.CoachParty, protocol.CoachSay:
 	default:
 		return Result{}, fmt.Errorf("autochat.Decide: coach %q not allowed (whisper, party or say only)", coach)
 	}
 	sys := protocol.BudgetedSystemPrompt(gameCtx, coach, style, profile, maxWords)
+	// The hint only makes sense with tools; keeping it out otherwise leaves the
+	// no-tool prompt byte-identical to before.
+	if len(tools) > 0 && extraSystem != "" {
+		sys += extraSystem
+	}
 	if correction != "" {
 		sys += "\n\n" + correction
 	}
-	raw, err := client.Chat(ctx, sys, incoming, history)
+	var raw string
+	var err error
+	if len(tools) > 0 {
+		tc, ok := client.(ToolChatter)
+		if !ok {
+			return Result{}, fmt.Errorf("autochat: client cannot run tools")
+		}
+		raw, err = tc.ChatTools(ctx, sys, incoming, history, tools, rounds, force)
+	} else {
+		raw, err = client.Chat(ctx, sys, incoming, history)
+	}
 	if err != nil {
 		return Result{}, err
 	}
