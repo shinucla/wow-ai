@@ -89,7 +89,14 @@ func personaBase(coach Coach, style Style) string {
 	fields := PersonaFields(string(coach))
 	parts := make([]string, 0, len(fields))
 	for _, f := range fields {
-		if clause := strings.TrimSpace(f.Clause(style.Selections[f.Key])); clause != "" {
+		clause := f.Clause(style.Selections[f.Key])
+		// The say mode "Short burst" checkbox swaps the whole How to answer
+		// clause for the burst instructions. The bridge sets ShortBurst only
+		// when the checkbox is on AND the batch had more than 3 lines in 1s.
+		if coach == CoachSay && style.ShortBurst && f.Key == "how_to_answer" {
+			clause = sayShortBurstClause
+		}
+		if clause = strings.TrimSpace(clause); clause != "" {
 			parts = append(parts, clause)
 		}
 	}
@@ -242,6 +249,16 @@ Incoming lines look like "Name: message" (another party member). Keep it light, 
 	}
 }
 
+// sayShortBurstClause replaces the normal say How to answer clause when the
+// "Short burst" checkbox is on and the collected batch is a short burst: more
+// than 3 say lines arrived within 1 second.
+const sayShortBurstClause = `How to answer — this batch is a short burst: more than 3 nearby lines arrived within 1 second. Say one line in reply to one input only:
+- Pick the single line that gives you the best opening for a strong, funny or useful reply — the clearest question, the boldest claim, the best joke, or the one that makes the player look smart and cool.
+- Reply ONLY to that one line. Ignore the other lines in the batch: do not answer them, do not mention them, do not list or name more than one person, and do not try to cover several points.
+- If several lines are about the same question or point, treat them as one and reply to that point.
+- If nothing stands out, give one short, natural reaction to the chat as a whole — still only one line.
+- You still always say something — but only once.`
+
 const sayAntiAIPrefix = `Never sound like an AI — this is the most important rule:
 - Banned phrasings: "As an AI", "I can't", "I'm unable to", "I don't have", "let me know if", "feel free to", "I hope this helps", "great question", "certainly", "I'd be happy to", "happy to help", "in conclusion", "it's worth noting".
 - No markdown, no bullet points, no numbered lists, no headings, no semicolons, no perfectly-balanced "on one hand / on the other hand" cadence. Those read as machine-written.
@@ -292,17 +309,6 @@ func sayStyleFields() []StyleField {
 - Speak up on questions, factual claims, jokes and game talk. When in doubt, say something.
 - ALWAYS answer a question, a factual claim (confirm or fix it), or an "anyone know...".
 - Pure gibberish, keyboard mash, or gold-seller ads: a very short, light, dismissive line. You still say something — you never go quiet.`),
-				// pick_best is selected here but the bridge only lets this clause
-				// reach the prompt when the batch is a short burst: more than 3
-				// say lines arrived within 1 second. Otherwise it falls back to
-				// the default option above.
-				option("pick_best", "Pick one best line in a short burst (4+ lines in 1 s)",
-					`How to answer — this batch is a short burst: more than 3 nearby lines arrived within 1 second. Say one line in reply to one input only:
-- Pick the single line that gives you the best opening for a strong, funny or useful reply — the clearest question, the boldest claim, the best joke, or the one that makes the player look smart and cool.
-- Reply ONLY to that one line. Ignore the other lines in the batch: do not answer them, do not mention them, do not list or name more than one person, and do not try to cover several points.
-- If several lines are about the same question or point, treat them as one and reply to that point.
-- If nothing stands out, give one short, natural reaction to the chat as a whole — still only one line.
-- You still always say something — but only once.`),
 			}),
 		field("typing_voice", "Typing voice", "Fast casual typing (default)",
 			`Voice: a real person typing fast in chat, not an essay. Contractions ("it's", "you're", "dunno", "gonna"), lowercase fine, abbreviations fine, the odd typo fine. Sound human.`,

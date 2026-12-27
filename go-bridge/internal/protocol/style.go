@@ -9,6 +9,10 @@ import "strings"
 // zero Style still produces the same personas as before.
 type Style struct {
 	Selections map[string]string
+	// ShortBurst is runtime-only (never stored in config): true when say mode's
+	// Short burst checkbox is on and the batch had more than 3 lines in 1 second.
+	// It swaps the say How to answer clause for the burst instructions.
+	ShortBurst bool
 	// Rules is free text, one rule per line, typed into the mode tab's Rules box.
 	// It is appended after the persona, so it shapes what the character says
 	// without changing the output format, the word limit, or the never-sound-like-
@@ -110,6 +114,9 @@ func (s Style) BeliefsClause() string {
 // Rules or Beliefs text is set. The default options still produce the built-in
 // persona prompt; IsZero only matters for diagnostics and tests.
 func (s Style) IsZero() bool {
+	if s.ShortBurst {
+		return false
+	}
 	for _, v := range s.Selections {
 		if strings.TrimSpace(v) != "" {
 			return false

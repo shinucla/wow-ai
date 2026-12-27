@@ -322,6 +322,11 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!DOCTYPE html>
         </label>
         <p class="hint">Optional, one rule per line. These go into every /say prompt as instructions the model must follow, on top of the persona — so they shape how each line comes back. They can't change the output format or the word budget.</p>
         <div class="section-title">Reply style (the persona)</div>
+        <label class="check-row">
+          <input name="sayShortBurst" id="sayShortBurst" type="checkbox"/>
+          Short burst: pick one best line (4+ lines in 1 s)
+        </label>
+        <p class="hint">When on, a /say batch with more than 3 lines arriving within 1 second replaces the How to answer setting below with instructions to pick only the single strongest line and reply only to it. Normal batches keep the selected How to answer option. Off by default.</p>
         <div class="style-fields" id="sayStyleFields"></div>
         <p class="hint">These dropdowns build the /say persona prompt. Each option maps to prompt sentences. Defaults reproduce the built-in persona exactly; change any dropdown to swap that trait. The word budget is still sent every turn and the bridge still forces one lowercase line.</p>
       </div>
@@ -550,6 +555,7 @@ async function loadConfig() {
   $('sayCollectSeconds').value = (ms.collectSeconds != null) ? ms.collectSeconds : 10;
   $('sayMinWords').value = (ms.minWords != null) ? ms.minWords : 4;
   $('sayMaxWords').value = (ms.maxWords != null) ? ms.maxWords : 13;
+  $('sayShortBurst').checked = !!ms.shortBurst;
   applyStyle('whisper', mw);
   applyStyle('party', mp);
   applyStyle('say', ms);
@@ -614,6 +620,7 @@ $('settings').onsubmit = async (e) => {
       collectSeconds: num('sayCollectSeconds', 10),
       minWords: num('sayMinWords', 4),
       maxWords: num('sayMaxWords', 13),
+      shortBurst: $('sayShortBurst').checked,
     }, readStyle('say')),
   };
 

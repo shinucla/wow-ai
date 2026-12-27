@@ -103,13 +103,17 @@ type ModeConfig struct {
 
 // SayModeConfig tunes the surrounding-/say collector.
 type SayModeConfig struct {
-	Enabled        *bool             `json:"enabled"`        // answer collected /say at all
-	ReplyChance    *int              `json:"replyChance"`    // percent of batches that get answered (0..100)
-	CollectSeconds *int              `json:"collectSeconds"` // how long to gather lines before deciding
-	MinWords       *int              `json:"minWords"`       // shortest say reply
-	MaxWords       *int              `json:"maxWords"`       // longest say reply
-	Style          map[string]string `json:"style,omitempty"`
-	Rules          string            `json:"rules"` // player's own per-line rules for /say mode
+	Enabled        *bool `json:"enabled"`        // answer collected /say at all
+	ReplyChance    *int  `json:"replyChance"`    // percent of batches that get answered (0..100)
+	CollectSeconds *int  `json:"collectSeconds"` // how long to gather lines before deciding
+	MinWords       *int  `json:"minWords"`       // shortest say reply
+	MaxWords       *int  `json:"maxWords"`       // longest say reply
+	// ShortBurst is the say mode "Short burst" checkbox under Reply style. When
+	// on, a batch with more than 3 say lines within 1 second replaces the How to
+	// answer clause with the pick-one-best-line instructions. Off by default.
+	ShortBurst bool              `json:"shortBurst,omitempty"`
+	Style      map[string]string `json:"style,omitempty"`
+	Rules      string            `json:"rules"` // player's own per-line rules for /say mode
 	// Deprecated style keys: migrated into Style by Load.
 	Personality     string `json:"personality,omitempty"`
 	Education       string `json:"education,omitempty"`
@@ -433,6 +437,12 @@ func (c *Config) migrateLegacyStyles() bool {
 		"personality": &c.Modes.Say.Personality, "education": &c.Modes.Say.Education,
 		"characteristics": &c.Modes.Say.Characteristics, "slang": &c.Modes.Say.Slang,
 	})
+	// The short-lived pick_best dropdown option became the Short burst checkbox.
+	if c.Modes.Say.Style["how_to_answer"] == "pick_best" {
+		c.Modes.Say.ShortBurst = true
+		delete(c.Modes.Say.Style, "how_to_answer")
+		changed = true
+	}
 	return changed
 }
 

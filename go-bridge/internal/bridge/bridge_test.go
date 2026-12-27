@@ -898,8 +898,8 @@ func TestInjectWhisperReachesPersona(t *testing.T) {
 	}
 }
 
-// isShortBurst is the pick_best trigger: more than 3 say lines within any
-// 1-second sliding window.
+// isShortBurst is the Short burst checkbox trigger: more than 3 say lines
+// within any 1-second sliding window.
 func TestIsShortBurst(t *testing.T) {
 	base := time.Unix(1700000000, 0)
 	at := func(ms ...int) []time.Time {
@@ -943,50 +943,76 @@ func waitSayCalls(t *testing.T, fake *fakeLLM) {
 	}
 }
 
-// pick_best is selected in the dropdown but only changes the prompt when the
-// batch is a short burst: more than 3 say lines within 1 second.
-func TestSayPickBestOnlyActivatesOnShortBurst(t *testing.T) {
+// The Short burst checkbox is a separate on/off setting under Say mode's Reply
+// style. When on it only changes the prompt for a short burst: more than 3 say
+// lines within 1 second. Normal batches, bursts with the box off, and non-say
+// modes keep their normal How to answer behavior.
+func TestSayShortBurstCheckboxOnlyActivatesOnBurst(t *testing.T) {
+	const defaultClause = "Speak up on almost anything that means something"
+	const focusedClause = "Speak up on questions, factual claims, jokes and game talk"
+	const burstClause = "Reply ONLY to that one line"
+	four := []string{"Bob: one", "Jane: two", "Bob: three", "Jane: four"}
 	cases := []struct {
 		name       string
+		shortBurst bool
 		style      map[string]string
 		lines      []string
 		spreadMs   []int // optional: override arrival times for burst testing
 		skip       string
 		wantBurst  bool
 		wantClause string
+		notWant    string
 	}{
 		{
-			name:       "four rapid lines trigger pick_best",
-			style:      map[string]string{"how_to_answer": "pick_best"},
-			lines:      []string{"Bob: anyone know the trainer?", "Jane: which one?", "Bob: warrior", "Jane: go ask a guard"},
+			name:       "checkbox on + four rapid lines triggers the burst prompt",
+			shortBurst: true,
+			lines:      four,
 			wantBurst:  true,
-			wantClause: "Reply ONLY to that one line",
+			wantClause: burstClause,
+			notWant:    defaultClause,
 		},
 		{
-			name:       "three rapid lines stay on the default",
-			style:      map[string]string{"how_to_answer": "pick_best"},
-			lines:      []string{"Bob: anyone know the trainer?", "Jane: which one?", "Bob: warrior"},
-			wantClause: "Speak up on almost anything that means something",
+			name:       "checkbox on + focused dropdown + burst replaces How to answer",
+			shortBurst: true,
+			style:      map[string]string{"how_to_answer": "focused"},
+			lines:      four,
+			wantBurst:  true,
+			wantClause: burstClause,
+			notWant:    focusedClause,
 		},
 		{
-			name:       "four lines spread over 3 seconds stay on the default",
-			style:      map[string]string{"how_to_answer": "pick_best"},
-			lines:      []string{"Bob: one", "Jane: two", "Bob: three", "Jane: four"},
+			name:       "checkbox on + three rapid lines keeps the normal dropdown",
+			shortBurst: true,
+			lines:      four[:3],
+			wantClause: defaultClause,
+		},
+		{
+			name:       "checkbox on + four lines spread over 3 seconds stays normal",
+			shortBurst: true,
+			lines:      four,
 			spreadMs:   []int{0, 700, 1400, 2100},
-			wantClause: "Speak up on almost anything that means something",
+			wantClause: defaultClause,
 		},
 		{
-			name:       "skip rules can leave fewer than four lines, so no burst",
-			style:      map[string]string{"how_to_answer": "pick_best"},
+			name:       "checkbox on + skip rules leave fewer than four lines, no burst",
+			shortBurst: true,
 			lines:      []string{"Bob: real question?", "Jane: real too", "Bob: third real", "Addon: casting rejuvenation on you"},
 			skip:       "casting rejuvenation",
-			wantClause: "Speak up on almost anything that means something",
+			wantClause: defaultClause,
 		},
 		{
-			name:       "another option ignores bursts",
+			name:       "checkbox off + four rapid lines stays normal",
+			shortBurst: false,
+			lines:      four,
+			wantClause: defaultClause,
+		},
+		{
+			name:       "checkbox on + focused dropdown + three rapid lines stays focused",
+			shortBurst: true,
 			style:      map[string]string{"how_to_answer": "focused"},
-			lines:      []string{"Bob: one", "Jane: two", "Bob: three", "Jane: four"},
-			wantClause: "Speak up on questions, factual claims, jokes and game talk",
+			lines:      four[:3],
+			wantClause: focusedClause,
+			notWant:    "this batch is a short burst",
 		},
 	}
 	for _, c := range cases {
@@ -996,6 +1022,7 @@ func TestSayPickBestOnlyActivatesOnShortBurst(t *testing.T) {
 			defer srv.Close()
 			e, _ := newTestEngine(t, srv.URL)
 			e.Cfg.Modes.Say.ReplyChance = config.Int(100)
+			e.Cfg.Modes.Say.ShortBurst = c.shortBurst
 			e.Cfg.Modes.Say.Style = c.style
 			e.Cfg.Enforce.SkipLines = c.skip
 			for i, l := range c.lines {
@@ -1020,14 +1047,14 @@ func TestSayPickBestOnlyActivatesOnShortBurst(t *testing.T) {
 			if burstClause != c.wantBurst {
 				t.Fatalf("burst clause present = %v, want %v:\n%s", burstClause, c.wantBurst, sys)
 			}
+			if c.notWant != "" && strings.Contains(sys, c.notWant) {
+				t.Fatalf("system prompt should not contain %q:\n%s", c.notWant, sys)
+			}
 			if c.wantBurst {
 				for _, want := range []string{"more than 3 nearby lines", "Reply ONLY to that one line", "do not try to cover several points"} {
 					if !strings.Contains(sys, want) {
 						t.Fatalf("burst prompt missing %q:\n%s", want, sys)
 					}
-				}
-				if strings.Contains(sys, "Speak up on almost anything that means something") {
-					t.Fatalf("burst prompt must replace the default how-to-answer clause:\n%s", sys)
 				}
 			}
 		})

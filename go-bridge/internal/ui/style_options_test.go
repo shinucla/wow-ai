@@ -101,5 +101,15 @@ func TestStyleOptionsEndpoint(t *testing.T) {
 	wantOption("party", "education", "phd")
 	wantOption("say", "characteristics", "curious")
 	wantOption("say", "slang", "none")
-	wantOption("say", "how_to_answer", "pick_best")
+	// Short burst is now a checkbox, not a How to answer option.
+	for _, f := range body.Modes["say"] {
+		if f.Key != "how_to_answer" {
+			continue
+		}
+		for _, o := range f.Options {
+			if o.Key == "pick_best" {
+				t.Fatal("pick_best must not be served as a How to answer option any more")
+			}
+		}
+	}
 }

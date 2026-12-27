@@ -56,8 +56,8 @@ type Engine struct {
 // sayBufMax caps collected lines per instance so a chatty zone can't grow it forever.
 const sayBufMax = 60
 
-// Short-burst definition for the say mode's pick_best option: more than this many
-// say lines arriving within sayBurstWindow. More than 3 means 4 or more.
+// Short-burst definition for the say mode's Short burst checkbox: more than this
+// many say lines arriving within sayBurstWindow. More than 3 means 4 or more.
 const (
 	sayBurstMaxLines = 3
 	sayBurstWindow   = time.Second
@@ -704,23 +704,13 @@ func (e *Engine) runSay(ctx context.Context, inst int, batch sayBatch) {
 		keptAt = nil // timestamps missing (hand-built batch): never report a burst
 	}
 
-	// Say mode's pick_best option is only active for a short burst: more than 3
-	// say lines arriving within 1 second (judged on the lines left after skip
-	// rules). On any normal batch the field falls back to its default option so
-	// the usual "How to answer" guidance applies unchanged.
+	// Say mode's "Short burst" checkbox only changes the prompt when the batch
+	// is a short burst: more than 3 say lines arriving within 1 second (judged on
+	// the lines left after skip rules). Otherwise the normal How to answer option
+	// applies unchanged.
+	burst := sayCfg.Modes.Say.ShortBurst && isShortBurst(keptAt)
 	style := styleFor(sayCfg, "say")
-	burst := false
-	if style.Selections["how_to_answer"] == "pick_best" {
-		burst = isShortBurst(keptAt)
-		if !burst {
-			sel := make(map[string]string, len(style.Selections))
-			for k, v := range style.Selections {
-				sel[k] = v
-			}
-			sel["how_to_answer"] = "" // default option
-			style.Selections = sel
-		}
-	}
+	style.ShortBurst = burst
 
 	var b strings.Builder
 	for i, l := range lines {
@@ -1084,6 +1074,9 @@ func describeStyle(cfg config.Config, mode string) string {
 	}
 	if s.RulesClause() != "" {
 		parts = append(parts, "rules=set")
+	}
+	if mode == "say" && cfg.Modes.Say.ShortBurst {
+		parts = append(parts, "shortBurst=on")
 	}
 	if len(parts) == 0 {
 		return "default"

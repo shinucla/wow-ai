@@ -324,3 +324,36 @@ func TestLoadMigratesStyleKeys(t *testing.T) {
 		t.Fatalf("migrated config should carry the style map:\n%s", saved)
 	}
 }
+
+// The temporary pick_best How to answer key became the say Short burst checkbox.
+func TestPickBestStyleValueMigratesToShortBurst(t *testing.T) {
+	if Default().Modes.Say.ShortBurst {
+		t.Fatal("Short burst checkbox must default to off")
+	}
+	c := Default()
+	c.Modes.Say.Style = map[string]string{"how_to_answer": "pick_best", "slang": "none"}
+	if !c.migrateLegacyStyles() {
+		t.Fatal("pick_best should migrate")
+	}
+	if !c.Modes.Say.ShortBurst {
+		t.Fatal("pick_best should turn the Short burst checkbox on")
+	}
+	if _, ok := c.Modes.Say.Style["how_to_answer"]; ok {
+		t.Fatalf("how_to_answer pick_best should be removed: %v", c.Modes.Say.Style)
+	}
+	if c.Modes.Say.Style["slang"] != "none" {
+		t.Fatalf("other say selections must stay: %v", c.Modes.Say.Style)
+	}
+	if c.migrateLegacyStyles() {
+		t.Fatal("migration must be idempotent")
+	}
+	// An ordinary How to answer choice is left alone.
+	c = Default()
+	c.Modes.Say.Style = map[string]string{"how_to_answer": "focused"}
+	if c.migrateLegacyStyles() {
+		t.Fatal("focused is still a valid dropdown option and must not migrate")
+	}
+	if c.Modes.Say.ShortBurst || c.Modes.Say.Style["how_to_answer"] != "focused" {
+		t.Fatalf("focused was altered: %+v", c.Modes.Say)
+	}
+}

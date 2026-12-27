@@ -58,6 +58,9 @@ func TestPageTemplateRendersTabs(t *testing.T) {
 		`id="partyMinWords"`,
 		`id="partyMaxWords"`,
 		`id="sayCollectSeconds"`,
+		`id="sayShortBurst"`,
+		`$('sayShortBurst').checked = !!ms.shortBurst;`,
+		`shortBurst: $('sayShortBurst').checked,`,
 		// The Inject test picks a mode and both player names, and the log must be a
 		// textarea so a selection survives the status refresh.
 		`id="inject-mode"`,

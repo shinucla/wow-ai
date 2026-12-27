@@ -247,8 +247,6 @@ func TestNewDropdownsChangeTheirOwnSections(t *testing.T) {
 			[]string{"Respond with ONLY the line itself as plain text"}, []string{"Respond with ONLY one JSON object"}},
 		{CoachSay, map[string]string{"reply_rules": "blunt"},
 			[]string{"a few words is almost always enough"}, []string{"A few words is usually best"}},
-		{CoachSay, map[string]string{"how_to_answer": "pick_best"},
-			[]string{"this batch is a short burst", "Reply ONLY to that one line", "do not try to cover several points"}, []string{"Speak up on almost anything that means something"}},
 		{CoachWhisper, map[string]string{"format": "line"},
 			[]string{"Respond with ONLY the line itself as plain text"}, []string{"Respond with ONLY one JSON object"}},
 		{CoachWhisper, map[string]string{"how_to_answer": "direct"},
@@ -276,6 +274,54 @@ func TestNewDropdownsChangeTheirOwnSections(t *testing.T) {
 				t.Fatalf("%s %v: default text %q should have been replaced:\n%s", c.mode, c.sel, nw, got)
 			}
 		}
+	}
+}
+
+// The Short burst checkbox is a separate runtime flag, not a How to answer
+// option. When set on say mode it swaps the whole How to answer clause; other
+// modes and the default path keep their normal dropdown choices.
+func TestSayShortBurstFlagSwapsHowToAnswer(t *testing.T) {
+	burst := SystemPrompt("", "", CoachSay, Style{ShortBurst: true})
+	for _, want := range []string{
+		"this batch is a short burst",
+		"more than 3 nearby lines arrived within 1 second",
+		"Reply ONLY to that one line",
+		"do not try to cover several points",
+	} {
+		if !strings.Contains(burst, want) {
+			t.Fatalf("burst prompt missing %q:\n%s", want, burst)
+		}
+	}
+	if strings.Contains(burst, "Speak up on almost anything that means something") {
+		t.Fatalf("burst must replace the default How to answer clause:\n%s", burst)
+	}
+	// A selected How to answer option is replaced too while the burst flag is on.
+	focused := SystemPrompt("", "", CoachSay, Style{Selections: map[string]string{"how_to_answer": "focused"}, ShortBurst: true})
+	if !strings.Contains(focused, "Reply ONLY to that one line") || strings.Contains(focused, "Speak up on questions, factual claims, jokes and game talk") {
+		t.Fatalf("burst must replace a selected How to answer option:\n%s", focused)
+	}
+	// With the flag off, the dropdown choice is untouched.
+	normal := SystemPrompt("", "", CoachSay, Style{Selections: map[string]string{"how_to_answer": "focused"}})
+	if !strings.Contains(normal, "Speak up on questions, factual claims, jokes and game talk") || strings.Contains(normal, "this batch is a short burst") {
+		t.Fatalf("normal batch must keep the selected How to answer option:\n%s", normal)
+	}
+	// The flag is say-only: whisper and party ignore it.
+	for _, coach := range []Coach{CoachWhisper, CoachParty} {
+		got := SystemPrompt("", "", coach, Style{ShortBurst: true})
+		if strings.Contains(got, "this batch is a short burst") {
+			t.Fatalf("%s must ignore ShortBurst:\n%s", coach, got)
+		}
+	}
+	// No dropdown option offers the old pick_best value any more.
+	for _, f := range PersonaFields("say") {
+		for _, o := range f.Options {
+			if o.Key == "pick_best" {
+				t.Fatalf("say/%s still offers the removed pick_best option", f.Key)
+			}
+		}
+	}
+	if (Style{ShortBurst: true}).IsZero() {
+		t.Fatal("ShortBurst should count as a non-zero style")
 	}
 }
 
