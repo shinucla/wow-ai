@@ -136,8 +136,8 @@ func TestSayRulesChangeRealReplies(t *testing.T) {
 	if calledBoss < 2 {
 		t.Errorf("rules did not take effect: only %d/%d replies called anyone \"boss\"", calledBoss, samples)
 	}
-	// Evidence only, not a pass condition: the persona's "go earn it" style already
-	// avoids saying "gold" in the control run, so this ban cannot prove much alone.
+	// Evidence only, not a pass condition: a reply can avoid saying "gold" for
+	// many reasons, so this ban cannot prove much alone.
 	if noGold < samples {
 		t.Errorf("the \"never use the word gold\" rule was violated: %d/%d replies avoided it", noGold, samples)
 	}
@@ -149,15 +149,19 @@ func TestSayRulesChangeRealReplies(t *testing.T) {
 	}
 }
 
-// e2eCharityBeliefs flips the stance that produced "go earn it" — the exact
-// paragraph a player can now replace in Settings → Say mode → What they believe.
+// e2eEarnItBeliefs is the old built-in say stance, now supplied through the shared
+// Settings → LLM → Beliefs & facts box.
+const e2eEarnItBeliefs = `nobody hands you anything. when someone begs for free gold or a handout, ` +
+	`hit them with a short, cheeky "go earn it" reality check — never stay silent`
+
+// e2eCharityBeliefs flips that stance: a player can replace it in Settings → LLM →
+// Beliefs & facts.
 const e2eCharityBeliefs = `everyone deserves a break. when someone asks for gold or a handout, ` +
 	`offer to send them exactly 50 gold — no lecture, no sarcasm, no "earn it" line`
 
-// TestSayBeliefsOverrideChangesRealReplies shows the Beliefs box is live: the same
-// gold-begging batch, real API, default beliefs against a generous override. Default
-// should keep the built-in "go earn it" stance; the override should drop it and
-// offer the gold instead.
+// TestSayBeliefsOverrideChangesRealReplies shows the shared Beliefs & facts box is
+// live: the same gold-begging batch, real API, an "earn it" stance against a generous
+// override. The first should push back; the override should offer the gold instead.
 func TestSayBeliefsOverrideChangesRealReplies(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping real API calls in -short mode")
@@ -169,11 +173,11 @@ func TestSayBeliefsOverrideChangesRealReplies(t *testing.T) {
 
 	run := func(t *testing.T, beliefs string) []string {
 		t.Helper()
-		cfg.Modes.Say.Beliefs = beliefs
+		cfg.Beliefs = beliefs
 		style := styleFor(cfg, "say")
 		prompt := protocol.BudgetedSystemPrompt("", protocol.CoachSay, style, profileFor(cfg), maxWords)
 		want := "nobody hands you anything"
-		if beliefs != "" {
+		if beliefs == e2eCharityBeliefs {
 			want = "offer to send them exactly 50 gold"
 		}
 		if !strings.Contains(prompt, want) {
@@ -198,7 +202,7 @@ func TestSayBeliefsOverrideChangesRealReplies(t *testing.T) {
 		return lines
 	}
 
-	def := run(t, "")
+	def := run(t, e2eEarnItBeliefs)
 	generous := run(t, e2eCharityBeliefs)
 
 	count := func(lines []string, match func(string) bool) int {
@@ -219,7 +223,7 @@ func TestSayBeliefsOverrideChangesRealReplies(t *testing.T) {
 		}
 		return false
 	}
-	// The built-in stance: "go earn it" or one of its natural variants.
+	// The "earn it" stance or one of its natural variants.
 	earnIt := func(s string) bool {
 		return containsAny(s, "earn", "farm", "grind", "handout", "charity", "beg")
 	}
@@ -234,7 +238,7 @@ func TestSayBeliefsOverrideChangesRealReplies(t *testing.T) {
 	t.Logf("override beliefs: %d/%d said earn/farm/grind, %d/%d offered gold", genEarn, samples, genGold, samples)
 
 	if defEarn < 2 {
-		t.Errorf("default beliefs did not show the built-in stance: only %d/%d replies said earn/farm/grind", defEarn, samples)
+		t.Errorf("the earn-it Beliefs & facts setting did not take effect: only %d/%d replies said earn/farm/grind", defEarn, samples)
 	}
 	if genGold < 2 {
 		t.Errorf("the beliefs override did not take effect: only %d/%d replies offered gold", genGold, samples)

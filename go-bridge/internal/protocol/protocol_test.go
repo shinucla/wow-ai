@@ -104,12 +104,20 @@ func TestSayHelpFlagAndPrompt(t *testing.T) {
 	if !strings.Contains(s, "/say chat") || !strings.Contains(s, "PhD student") {
 		t.Fatal("say coach must be the PhD-student persona:\n", s)
 	}
-	// Persona flavor: outdoors + movies, and no patience for beggars.
-	if !strings.Contains(s, "fishing") || !strings.Contains(s, "hiking") || !strings.Contains(s, "movies") {
-		t.Fatal("say persona should be into fishing, hiking and movies:\n", s)
+	// Hobbies and beliefs are not part of the say persona dropdowns: they come
+	// from Settings → Myself (Interests & hobbies, Opinions) and Settings → LLM
+	// (Beliefs & facts). The default prompt must not carry the old say-only text.
+	if strings.Contains(s, "fishing") || strings.Contains(s, "hiking") || strings.Contains(s, "What you believe:") {
+		t.Fatal("say persona must not hardcode hobbies or beliefs:\n", s)
 	}
-	if !strings.Contains(s, "beggar") || !strings.Contains(s, "earn it") {
-		t.Fatal("say persona should push back on beggars:\n", s)
+	// The shared boxes reach the same prompt when the player fills them in.
+	withShared := protocol.SystemPrompt("", "", protocol.CoachSay, protocol.Style{Beliefs: "nobody hands you anything"})
+	if !strings.Contains(withShared, "nobody hands you anything") {
+		t.Fatal("shared Beliefs & facts must reach the say prompt:\n", withShared)
+	}
+	withProfile := protocol.BudgetedSystemPrompt("", protocol.CoachSay, protocol.Style{}, protocol.Profile{Interests: "fishing, hiking and movies"}, 0)
+	if !strings.Contains(withProfile, "fishing, hiking and movies") {
+		t.Fatal("Myself interests must reach the say prompt:\n", withProfile)
 	}
 	// Say lines arrive labelled with their speaker; the coach must know that and
 	// must be told not to over-use the names.

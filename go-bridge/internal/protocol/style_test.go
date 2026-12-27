@@ -79,10 +79,6 @@ func TestDefaultPersonaTextIsPreserved(t *testing.T) {
 			"quietly very knowledgeable",
 			"wear it lightly",
 			"friendly and quick, never a professor at a podium",
-			"fishing, hiking and movies",
-			"nobody hands you anything",
-			"zero patience for beggars",
-			"go earn it",
 			"make the player look smart and cool",
 			"Use a name only when it earns its place",
 			"Never invent or guess a name",
@@ -108,7 +104,7 @@ func TestDefaultPersonaTextIsPreserved(t *testing.T) {
 // Fields are the dropdowns: each has a default option first (key "") and unique
 // non-empty keys for every alternative, and every option maps to prompt text.
 func TestPersonaFieldsAreWellFormed(t *testing.T) {
-	minFields := map[string]int{"whisper": 9, "party": 10, "say": 14}
+	minFields := map[string]int{"whisper": 9, "party": 10, "say": 12}
 	for _, mode := range []string{"whisper", "party", "say"} {
 		fields := PersonaFields(mode)
 		if len(fields) < minFields[mode] {
@@ -149,9 +145,43 @@ func TestPersonaFieldsAreWellFormed(t *testing.T) {
 				t.Fatalf("%s: missing field %q", mode, key)
 			}
 		}
+		// Beliefs come from LLM → Beliefs & facts, and hobbies from Myself →
+		// Interests & hobbies / Opinions & hot takes. There must be no per-mode
+		// dropdown duplicating either setting.
+		for _, removed := range []string{"stance", "interests"} {
+			if seenField[removed] {
+				t.Fatalf("%s: field %q must not exist; that trait lives in the shared settings", mode, removed)
+			}
+		}
 	}
 	if fields := PersonaFields("assist"); len(fields) != 0 {
 		t.Fatalf("assist mode must not have persona fields, got %d", len(fields))
+	}
+}
+
+// Say has no per-mode beliefs or hobbies dropdowns: those live in Settings → LLM
+// (Beliefs & facts) and Settings → Myself (Interests & hobbies, Opinions & hot takes).
+// The shared boxes still reach the say prompt, and the old default phrases are gone
+// unless the player puts them in those boxes.
+func TestSayUsesSharedBeliefsAndProfileNotDropdowns(t *testing.T) {
+	fields := PersonaFields("say")
+	for _, f := range fields {
+		if f.Label == "Beliefs & stance" || f.Label == "Loves & hobbies" {
+			t.Fatalf("say still has removed dropdown %q", f.Label)
+		}
+	}
+	plain := SystemPrompt("", "", CoachSay, Style{})
+	for _, gone := range []string{"What you believe:", "nobody hands you anything", "go earn it", "fishing, hiking and movies"} {
+		if strings.Contains(plain, gone) {
+			t.Fatalf("say default prompt still contains removed persona text %q", gone)
+		}
+	}
+	with := BudgetedSystemPrompt("", CoachSay, Style{Beliefs: "nobody hands you anything\n- tell beggars to go earn it"},
+		Profile{Interests: "fishing, hiking and movies"}, 7)
+	for _, want := range []string{"- nobody hands you anything", "- tell beggars to go earn it", "Interests and hobbies: fishing, hiking and movies"} {
+		if !strings.Contains(with, want) {
+			t.Fatalf("shared settings missing %q from the say prompt:\n%s", want, with)
+		}
 	}
 }
 
@@ -166,7 +196,7 @@ func TestOptionSelectionSwapsOnlyThatTrait(t *testing.T) {
 	if strings.Contains(say, "sharp, chill and a little sleep-deprived") {
 		t.Fatalf("selected personality must replace the default personality:\n%s", say)
 	}
-	for _, keep := range []string{"university PhD student", "go earn it", "Never sound like an AI", "fishing, hiking and movies"} {
+	for _, keep := range []string{"university PhD student", "make the player look smart", "Never sound like an AI", "Gen-Z slang"} {
 		if !strings.Contains(say, keep) {
 			t.Fatalf("changing personality must not remove %q:\n%s", keep, say)
 		}
@@ -180,7 +210,7 @@ func TestOptionSelectionSwapsOnlyThatTrait(t *testing.T) {
 	if strings.Contains(hs, "university PhD student") {
 		t.Fatalf("selected education must replace the default education:\n%s", hs)
 	}
-	if !strings.Contains(hs, "go earn it") || !strings.Contains(hs, "ALL LOWERCASE") {
+	if !strings.Contains(hs, "make the player look smart") || !strings.Contains(hs, "ALL LOWERCASE") {
 		t.Fatalf("education change must keep other traits:\n%s", hs)
 	}
 
@@ -215,10 +245,6 @@ func TestNewDropdownsChangeTheirOwnSections(t *testing.T) {
 	}{
 		{CoachSay, map[string]string{"format": "line"},
 			[]string{"Respond with ONLY the line itself as plain text"}, []string{"Respond with ONLY one JSON object"}},
-		{CoachSay, map[string]string{"stance": "generous"},
-			[]string{"be generous and helpful"}, []string{"go earn it reality check"}},
-		{CoachSay, map[string]string{"interests": "gaming"},
-			[]string{"games, sci-fi and good coffee"}, []string{"fishing, hiking and movies"}},
 		{CoachSay, map[string]string{"reply_rules": "blunt"},
 			[]string{"a few words is almost always enough"}, []string{"A few words is usually best"}},
 		{CoachWhisper, map[string]string{"format": "line"},
@@ -393,7 +419,7 @@ func TestMasterRulesAloneAndPrecedenceWording(t *testing.T) {
 }
 
 // Shared beliefs are common ground: the same text reaches whisper, party and say,
-// on top of each persona (including say's built-in stance), never replacing it.
+// on top of each persona, never replacing it.
 func TestSharedBeliefsReachEveryPersona(t *testing.T) {
 	const beliefs = "gold has no value on this server\n- totems win fights"
 	for _, coach := range personaModes {
@@ -421,8 +447,11 @@ func TestSharedBeliefsReachEveryPersona(t *testing.T) {
 		}
 	}
 	say := SystemPrompt("", "", CoachSay, Style{Beliefs: "gold has no value"})
-	if !strings.Contains(say, "What you believe: nobody hands you anything") || !strings.Contains(say, "go earn it") {
-		t.Fatal("say's default stance must survive alongside the shared beliefs")
+	if !strings.Contains(say, "Beliefs and facts the player holds") {
+		t.Fatal("shared beliefs must reach the say prompt")
+	}
+	if strings.Contains(say, "What you believe:") || strings.Contains(say, "go earn it") {
+		t.Fatal("say must not carry a built-in stance; beliefs come from the shared Beliefs & facts box")
 	}
 
 	// Beliefs sit after the profile, so profile facts are not displaced.

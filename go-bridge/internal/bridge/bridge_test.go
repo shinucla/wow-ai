@@ -489,7 +489,7 @@ func TestSayStyleReachesLLM(t *testing.T) {
 	if strings.Contains(sys, "sharp, chill and a little sleep-deprived") {
 		t.Fatalf("say personality selection must replace the default personality:\n%s", sys)
 	}
-	if !strings.Contains(sys, "university PhD student") || !strings.Contains(sys, "go earn it") {
+	if !strings.Contains(sys, "university PhD student") || !strings.Contains(sys, "make the player look smart") {
 		t.Fatalf("untouched say persona fields must stay:\n%s", sys)
 	}
 }
@@ -538,7 +538,7 @@ func TestRulesReachOnlyTheirOwnModePrompt(t *testing.T) {
 }
 
 // Shared beliefs are common ground: one setting must reach every persona prompt,
-// without removing the say persona's built-in stance.
+// including say, whose beliefs no longer live in a per-mode dropdown.
 func TestSharedBeliefsReachEveryMode(t *testing.T) {
 	fake := &fakeLLM{}
 	srv := fake.server()
@@ -557,11 +557,11 @@ func TestSharedBeliefsReachEveryMode(t *testing.T) {
 	if !strings.Contains(saySys, "- gold has no value here") {
 		t.Fatalf("shared beliefs did not reach the say prompt:\n%s", saySys)
 	}
-	if !strings.Contains(saySys, "nobody hands you anything") {
-		t.Fatal("the say persona's built-in beliefs must stay alongside the shared ones")
+	if strings.Contains(saySys, "What you believe:") {
+		t.Fatal("say must not carry a built-in stance; Beliefs & facts is the only source")
 	}
 
-	// Same block for whisper, whose persona has no beliefs section of its own.
+	// Same block for whisper.
 	e.Cfg.Modes.Whisper.ReplyChance = config.Int(100)
 	e.runJob(context.Background(), whisperJob(2, "hey"))
 	if sys := fake.lastSystem(); !strings.Contains(sys, "- gold has no value here") {

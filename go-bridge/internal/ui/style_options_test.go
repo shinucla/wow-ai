@@ -29,7 +29,7 @@ func TestStyleOptionsEndpoint(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decoding response: %v", err)
 	}
-	minFields := map[string]int{"whisper": 9, "party": 10, "say": 14}
+	minFields := map[string]int{"whisper": 9, "party": 10, "say": 12}
 	common := []string{"format", "personality", "education", "characteristics", "slang", "how_to_answer", "reply_rules", "anti_ai"}
 	for mode, min := range minFields {
 		fields := body.Modes[mode]
@@ -67,6 +67,18 @@ func TestStyleOptionsEndpoint(t *testing.T) {
 				t.Fatalf("%s: missing field %q", mode, key)
 			}
 		}
+		// Beliefs and hobbies come from the shared LLM and Myself tabs, not from
+		// per-mode dropdowns.
+		for _, removed := range []string{"stance", "interests"} {
+			if byKey[removed] {
+				t.Fatalf("%s: removed field %q is still served", mode, removed)
+			}
+		}
+		for _, f := range fields {
+			if f.Label == "Beliefs & stance" || f.Label == "Loves & hobbies" {
+				t.Fatalf("%s: removed dropdown %q is still served", mode, f.Label)
+			}
+		}
 	}
 
 	// The old generic keys still select in the new persona dropdowns.
@@ -89,5 +101,4 @@ func TestStyleOptionsEndpoint(t *testing.T) {
 	wantOption("party", "education", "phd")
 	wantOption("say", "characteristics", "curious")
 	wantOption("say", "slang", "none")
-	wantOption("say", "stance", "generous")
 }

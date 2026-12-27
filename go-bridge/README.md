@@ -66,7 +66,7 @@ WOW_AI_GO_CONFIG=/path/to/config.json \
 | Test | What it checks |
 |------|----------------|
 | `TestSayRulesChangeRealReplies` | One mock say batch, three samples with rules and three without: rules that force a final word (`aye`) and a form of address (`boss`) must show up only when the box is filled in. |
-| `TestSayBeliefsOverrideChangesRealReplies` | The same gold-begging batch with the default beliefs (expects the built-in "go earn it" stance) and with a generous override (expects an offer instead) — the Beliefs box is live, not decorative. |
+| `TestSayBeliefsOverrideChangesRealReplies` | The same gold-begging batch with an "earn it" Beliefs & facts setting (expects push-back) and with a generous override (expects an offer instead) — the shared Beliefs box is live, not decorative. |
 | `TestSayRulesKeepLongConversationContinuous` | Eight continuous say batches through a real engine. Turns 4-6 ask about facts planted in turns 1-3, so a correct answer proves the whole conversation is sent, not just the current batch; it also counts re-greetings and repeated lines. |
 | `TestSayHistoryWindowIsTheRealLimit` | Plants a fact, then asks 2 turns later (recalled) and 21 turns later (gone): `runSay` keeps the last 40 messages / 20 exchanges per instance, and that is the real ceiling on continuity. |
 
@@ -91,7 +91,7 @@ Config is saved under `%AppData%\wow-ai-bridge\config.json` (file mode restricte
 
 ## Reply style and personas
 
-Whisper, party and say personas are built from Settings → the mode tab → **Reply style**. Each dropdown is one trait (role, format, personality, education, characteristics, slang, how to answer, reply rules, and so on). Every option maps to prompt sentences, and the defaults reproduce the built-in persona exactly. Changing a dropdown swaps only that field's prompt block. The choices are saved under `modes.<mode>.style` in `config.json`; old `personality`/`education`/`characteristics`/`slang` keys are migrated into it on load. The persona definitions live in `internal/protocol/personas.go`.
+Whisper, party and say personas are built from Settings → the mode tab → **Reply style**. Each dropdown is one trait (role, format, personality, education, characteristics, slang, how to answer, reply rules, and so on). Every option maps to prompt sentences, and the defaults reproduce the built-in persona exactly. Changing a dropdown swaps only that field's prompt block. Beliefs and hobbies are not per-mode dropdowns: use **LLM → Beliefs & facts** and **Myself → Interests & hobbies / Opinions & hot takes**, which are appended to every persona prompt. The choices are saved under `modes.<mode>.style` in `config.json`; old `personality`/`education`/`characteristics`/`slang` keys are migrated into it on load. The persona definitions live in `internal/protocol/personas.go`.
 
 ## Web search (optional)
 
