@@ -101,4 +101,5 @@ func TestStyleOptionsEndpoint(t *testing.T) {
 	wantOption("party", "education", "phd")
 	wantOption("say", "characteristics", "curious")
 	wantOption("say", "slang", "none")
+	wantOption("say", "how_to_answer", "pick_best")
 }

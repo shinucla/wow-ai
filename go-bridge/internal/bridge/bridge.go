@@ -42,10 +42,11 @@ type Engine struct {
 	lanes   map[int]*lane
 	handled map[string]map[int]bool // session → ids
 	history map[string][]llm.Message
-	context map[int]string   // per-instance game context
-	sayBuf  map[int][]string // per-instance /say lines waiting for the flush
-	sayChat map[int]string   // per-instance addon chat id the say lines came from
-	sayID   map[int]int      // per-instance id of the newest collected say record
+	context map[int]string      // per-instance game context
+	sayBuf  map[int][]string    // per-instance /say lines waiting for the flush
+	sayAt   map[int][]time.Time // arrival time of each sayBuf line, same order
+	sayChat map[int]string      // per-instance addon chat id the say lines came from
+	sayID   map[int]int         // per-instance id of the newest collected say record
 	running bool
 	cancel  context.CancelFunc
 	sem     chan struct{}
@@ -54,6 +55,43 @@ type Engine struct {
 
 // sayBufMax caps collected lines per instance so a chatty zone can't grow it forever.
 const sayBufMax = 60
+
+// Short-burst definition for the say mode's pick_best option: more than this many
+// say lines arriving within sayBurstWindow. More than 3 means 4 or more.
+const (
+	sayBurstMaxLines = 3
+	sayBurstWindow   = time.Second
+)
+
+// isShortBurst reports whether more than 3 of the timestamps fall within any
+// 1-second window. Arrival order is preserved by the collector.
+func isShortBurst(at []time.Time) bool {
+	if len(at) <= sayBurstMaxLines {
+		return false
+	}
+	for i := range at {
+		if at[i].IsZero() {
+			continue
+		}
+		n := 0
+		for j := i; j < len(at); j++ {
+			if at[j].IsZero() {
+				continue
+			}
+			if at[j].Sub(at[i]) > sayBurstWindow {
+				break
+			}
+			if at[j].Before(at[i]) {
+				continue
+			}
+			n++
+		}
+		if n > sayBurstMaxLines {
+			return true
+		}
+	}
+	return false
+}
 
 func New(cfg config.Config, cfgPath string, log LogFunc) *Engine {
 	if log == nil {
@@ -76,6 +114,7 @@ func New(cfg config.Config, cfgPath string, log LogFunc) *Engine {
 		history: map[string][]llm.Message{},
 		context: map[int]string{},
 		sayBuf:  map[int][]string{},
+		sayAt:   map[int][]time.Time{},
 		sayChat: map[int]string{},
 		sayID:   map[int]int{},
 		sem:     make(chan struct{}, max(1, cfg.MaxParallel)),
@@ -506,6 +545,7 @@ func (e *Engine) dispatch(ctx context.Context, j protocol.Job) {
 		e.mu.Lock()
 		if len(e.sayBuf[j.Instance]) < sayBufMax {
 			e.sayBuf[j.Instance] = append(e.sayBuf[j.Instance], j.Text)
+			e.sayAt[j.Instance] = append(e.sayAt[j.Instance], time.Now())
 		}
 		e.sayChat[j.Instance] = j.Chat
 		e.sayID[j.Instance] = j.ID
@@ -542,6 +582,13 @@ func (e *Engine) sayLoop(ctx context.Context) {
 	}
 }
 
+// sayBatch is one collection window's lines for one instance, with the arrival
+// time of each line (same order) for short-burst detection.
+type sayBatch struct {
+	lines []string
+	at    []time.Time
+}
+
 // flushSay takes whatever /say lines have collected, one batch per instance. The
 // buffer is cleared first so new lines collect while a reply is being written.
 // Each batch is only answered SayReplyChance percent of the time; otherwise it is
@@ -552,17 +599,19 @@ func (e *Engine) flushSay(ctx context.Context) {
 		e.mu.Unlock()
 		return
 	}
-	batches := make(map[int][]string, len(e.sayBuf))
+	batches := make(map[int]sayBatch, len(e.sayBuf))
 	for inst, lines := range e.sayBuf {
 		if len(lines) > 0 {
-			batches[inst] = lines
+			batches[inst] = sayBatch{lines: lines, at: e.sayAt[inst]}
 		}
 	}
 	e.sayBuf = map[int][]string{}
+	e.sayAt = map[int][]time.Time{}
 	e.mu.Unlock()
 
 	cfg := e.configSnapshot()
-	for inst, lines := range batches {
+	for inst, batch := range batches {
+		lines := batch.lines
 		if !cfg.ModeEnabled("say") {
 			e.debug(fmt.Sprintf("say i%d: %d line(s) collected, say mode is off — cleared", inst, len(lines)))
 			e.dropSay(inst)
@@ -573,7 +622,7 @@ func (e *Engine) flushSay(ctx context.Context) {
 			e.dropSay(inst)
 			continue
 		}
-		go e.runSay(ctx, inst, lines)
+		go e.runSay(ctx, inst, batch)
 	}
 }
 
@@ -605,7 +654,7 @@ func (e *Engine) dropSayReply(inst, replyID int) {
 
 // runSay asks the scholar persona about one batch of surrounding /say lines and
 // publishes the answer for the addon to speak in /s.
-func (e *Engine) runSay(ctx context.Context, inst int, lines []string) {
+func (e *Engine) runSay(ctx context.Context, inst int, batch sayBatch) {
 	select {
 	case e.sem <- struct{}{}:
 		defer func() { <-e.sem }()
@@ -632,13 +681,18 @@ func (e *Engine) runSay(ctx context.Context, inst int, lines []string) {
 
 	// Skip lines first: a rule like "never reply to addon cast messages" must be
 	// exact, so it is enforced here instead of asking the model to stay quiet.
+	lines, at := batch.lines, batch.at
 	kept := make([]string, 0, len(lines))
-	for _, l := range lines {
+	keptAt := make([]time.Time, 0, len(lines))
+	for i, l := range lines {
 		if phrase, skip := enf.Skip(l); skip {
 			e.debug(fmt.Sprintf("say i%d: line filtered by skip rule %q", inst, phrase))
 			continue
 		}
 		kept = append(kept, l)
+		if i < len(at) {
+			keptAt = append(keptAt, at[i])
+		}
 	}
 	if len(kept) == 0 {
 		e.debug(fmt.Sprintf("say i%d: every line was filtered by the skip rules — no reply", inst))
@@ -646,6 +700,27 @@ func (e *Engine) runSay(ctx context.Context, inst int, lines []string) {
 		return
 	}
 	lines = kept
+	if len(keptAt) != len(lines) {
+		keptAt = nil // timestamps missing (hand-built batch): never report a burst
+	}
+
+	// Say mode's pick_best option is only active for a short burst: more than 3
+	// say lines arriving within 1 second (judged on the lines left after skip
+	// rules). On any normal batch the field falls back to its default option so
+	// the usual "How to answer" guidance applies unchanged.
+	style := styleFor(sayCfg, "say")
+	burst := false
+	if style.Selections["how_to_answer"] == "pick_best" {
+		burst = isShortBurst(keptAt)
+		if !burst {
+			sel := make(map[string]string, len(style.Selections))
+			for k, v := range style.Selections {
+				sel[k] = v
+			}
+			sel["how_to_answer"] = "" // default option
+			style.Selections = sel
+		}
+	}
 
 	var b strings.Builder
 	for i, l := range lines {
@@ -664,16 +739,16 @@ func (e *Engine) runSay(ctx context.Context, inst int, lines []string) {
 		e.debug(fmt.Sprintf("say i%d: web search enabled (tool calling), forced=%v", inst, force))
 	}
 	res, err := autochat.DecideTools(ctx, e.LLM, protocol.CoachSay, prompt, gameCtx, hist, maxWords,
-		styleFor(sayCfg, "say"), profileFor(sayCfg), tools, toolHint, 4, force)
+		style, profileFor(sayCfg), tools, toolHint, 4, force)
 	if err != nil {
 		e.Log(fmt.Sprintf("say error i%d: %v", inst, err))
 		return
 	}
 	// Show what actually came back, so a "why did it stay quiet?" is answerable from the log.
-	e.debug(fmt.Sprintf("say i%d: %d line(s), maxWords=%d, style=%s, raw reply: %s",
-		inst, len(lines), maxWords, describeStyle(sayCfg, "say"), truncateDebug(res.Raw, 300)))
+	e.debug(fmt.Sprintf("say i%d: %d line(s), burst=%v, maxWords=%d, style=%s, raw reply: %s",
+		inst, len(lines), burst, maxWords, describeStyle(sayCfg, "say"), truncateDebug(res.Raw, 300)))
 	text, speak := e.enforceReply(ctx, protocol.CoachSay, prompt, gameCtx, hist, maxWords,
-		styleFor(sayCfg, "say"), profileFor(sayCfg), enf, res, fmt.Sprintf("say i%d", inst))
+		style, profileFor(sayCfg), enf, res, fmt.Sprintf("say i%d", inst))
 	if !speak || strings.TrimSpace(text) == "" {
 		e.logGame("say", "to", "(nothing to say)")
 		// Tell the addon this batch is done either way, tagged with THIS batch's id,

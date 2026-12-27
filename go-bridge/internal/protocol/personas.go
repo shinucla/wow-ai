@@ -292,6 +292,17 @@ func sayStyleFields() []StyleField {
 - Speak up on questions, factual claims, jokes and game talk. When in doubt, say something.
 - ALWAYS answer a question, a factual claim (confirm or fix it), or an "anyone know...".
 - Pure gibberish, keyboard mash, or gold-seller ads: a very short, light, dismissive line. You still say something — you never go quiet.`),
+				// pick_best is selected here but the bridge only lets this clause
+				// reach the prompt when the batch is a short burst: more than 3
+				// say lines arrived within 1 second. Otherwise it falls back to
+				// the default option above.
+				option("pick_best", "Pick one best line in a short burst (4+ lines in 1 s)",
+					`How to answer — this batch is a short burst: more than 3 nearby lines arrived within 1 second. Say one line in reply to one input only:
+- Pick the single line that gives you the best opening for a strong, funny or useful reply — the clearest question, the boldest claim, the best joke, or the one that makes the player look smart and cool.
+- Reply ONLY to that one line. Ignore the other lines in the batch: do not answer them, do not mention them, do not list or name more than one person, and do not try to cover several points.
+- If several lines are about the same question or point, treat them as one and reply to that point.
+- If nothing stands out, give one short, natural reaction to the chat as a whole — still only one line.
+- You still always say something — but only once.`),
 			}),
 		field("typing_voice", "Typing voice", "Fast casual typing (default)",
 			`Voice: a real person typing fast in chat, not an essay. Contractions ("it's", "you're", "dunno", "gonna"), lowercase fine, abbreviations fine, the odd typo fine. Sound human.`,

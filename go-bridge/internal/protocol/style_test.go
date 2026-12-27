@@ -247,6 +247,8 @@ func TestNewDropdownsChangeTheirOwnSections(t *testing.T) {
 			[]string{"Respond with ONLY the line itself as plain text"}, []string{"Respond with ONLY one JSON object"}},
 		{CoachSay, map[string]string{"reply_rules": "blunt"},
 			[]string{"a few words is almost always enough"}, []string{"A few words is usually best"}},
+		{CoachSay, map[string]string{"how_to_answer": "pick_best"},
+			[]string{"this batch is a short burst", "Reply ONLY to that one line", "do not try to cover several points"}, []string{"Speak up on almost anything that means something"}},
 		{CoachWhisper, map[string]string{"format": "line"},
 			[]string{"Respond with ONLY the line itself as plain text"}, []string{"Respond with ONLY one JSON object"}},
 		{CoachWhisper, map[string]string{"how_to_answer": "direct"},

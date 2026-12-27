@@ -897,3 +897,139 @@ func TestInjectWhisperReachesPersona(t *testing.T) {
 		t.Fatalf("system prompt lost the self name:\n%s", sys)
 	}
 }
+
+// isShortBurst is the pick_best trigger: more than 3 say lines within any
+// 1-second sliding window.
+func TestIsShortBurst(t *testing.T) {
+	base := time.Unix(1700000000, 0)
+	at := func(ms ...int) []time.Time {
+		out := make([]time.Time, len(ms))
+		for i, m := range ms {
+			out[i] = base.Add(time.Duration(m) * time.Millisecond)
+		}
+		return out
+	}
+	cases := []struct {
+		name string
+		ms   []int
+		want bool
+	}{
+		{"three lines in 1s is not more than 3", []int{0, 100, 200}, false},
+		{"four lines in 1s (exactly at boundary)", []int{0, 300, 600, 1000}, true},
+		{"four lines just over 1s apart", []int{0, 300, 600, 1001}, false},
+		{"four lines spread over 3s", []int{0, 700, 1400, 2100}, false},
+		{"six lines, only pairs close", []int{0, 100, 2000, 2100, 4000, 4100}, false},
+		{"a burst later in a longer batch", []int{0, 500, 1200, 1400, 1600, 1800}, true},
+		{"two bursts split apart", []int{0, 100, 200, 3000, 3100, 3200, 3300}, true},
+	}
+	for _, c := range cases {
+		if got := isShortBurst(at(c.ms...)); got != c.want {
+			t.Fatalf("%s (%v): isShortBurst = %v, want %v", c.name, c.ms, got, c.want)
+		}
+	}
+	if isShortBurst(nil) || isShortBurst(at(0, 0, 0, 0)[:0]) {
+		t.Fatal("empty batch must not be a burst")
+	}
+}
+
+func waitSayCalls(t *testing.T, fake *fakeLLM) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for fake.calls() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if fake.calls() == 0 {
+		t.Fatal("LLM was never called")
+	}
+}
+
+// pick_best is selected in the dropdown but only changes the prompt when the
+// batch is a short burst: more than 3 say lines within 1 second.
+func TestSayPickBestOnlyActivatesOnShortBurst(t *testing.T) {
+	cases := []struct {
+		name       string
+		style      map[string]string
+		lines      []string
+		spreadMs   []int // optional: override arrival times for burst testing
+		skip       string
+		wantBurst  bool
+		wantClause string
+	}{
+		{
+			name:       "four rapid lines trigger pick_best",
+			style:      map[string]string{"how_to_answer": "pick_best"},
+			lines:      []string{"Bob: anyone know the trainer?", "Jane: which one?", "Bob: warrior", "Jane: go ask a guard"},
+			wantBurst:  true,
+			wantClause: "Reply ONLY to that one line",
+		},
+		{
+			name:       "three rapid lines stay on the default",
+			style:      map[string]string{"how_to_answer": "pick_best"},
+			lines:      []string{"Bob: anyone know the trainer?", "Jane: which one?", "Bob: warrior"},
+			wantClause: "Speak up on almost anything that means something",
+		},
+		{
+			name:       "four lines spread over 3 seconds stay on the default",
+			style:      map[string]string{"how_to_answer": "pick_best"},
+			lines:      []string{"Bob: one", "Jane: two", "Bob: three", "Jane: four"},
+			spreadMs:   []int{0, 700, 1400, 2100},
+			wantClause: "Speak up on almost anything that means something",
+		},
+		{
+			name:       "skip rules can leave fewer than four lines, so no burst",
+			style:      map[string]string{"how_to_answer": "pick_best"},
+			lines:      []string{"Bob: real question?", "Jane: real too", "Bob: third real", "Addon: casting rejuvenation on you"},
+			skip:       "casting rejuvenation",
+			wantClause: "Speak up on almost anything that means something",
+		},
+		{
+			name:       "another option ignores bursts",
+			style:      map[string]string{"how_to_answer": "focused"},
+			lines:      []string{"Bob: one", "Jane: two", "Bob: three", "Jane: four"},
+			wantClause: "Speak up on questions, factual claims, jokes and game talk",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fake := &fakeLLM{}
+			srv := fake.server()
+			defer srv.Close()
+			e, _ := newTestEngine(t, srv.URL)
+			e.Cfg.Modes.Say.ReplyChance = config.Int(100)
+			e.Cfg.Modes.Say.Style = c.style
+			e.Cfg.Enforce.SkipLines = c.skip
+			for i, l := range c.lines {
+				e.dispatch(context.Background(), sayJob(i+1, l))
+			}
+			if len(c.spreadMs) > 0 {
+				base := time.Now()
+				e.mu.Lock()
+				e.sayAt[1] = make([]time.Time, len(c.spreadMs))
+				for i, ms := range c.spreadMs {
+					e.sayAt[1][i] = base.Add(time.Duration(ms) * time.Millisecond)
+				}
+				e.mu.Unlock()
+			}
+			e.flushSay(context.Background())
+			waitSayCalls(t, fake)
+			sys := fake.lastSystem()
+			if !strings.Contains(sys, c.wantClause) {
+				t.Fatalf("system prompt missing %q:\n%s", c.wantClause, sys)
+			}
+			burstClause := strings.Contains(sys, "this batch is a short burst")
+			if burstClause != c.wantBurst {
+				t.Fatalf("burst clause present = %v, want %v:\n%s", burstClause, c.wantBurst, sys)
+			}
+			if c.wantBurst {
+				for _, want := range []string{"more than 3 nearby lines", "Reply ONLY to that one line", "do not try to cover several points"} {
+					if !strings.Contains(sys, want) {
+						t.Fatalf("burst prompt missing %q:\n%s", want, sys)
+					}
+				}
+				if strings.Contains(sys, "Speak up on almost anything that means something") {
+					t.Fatalf("burst prompt must replace the default how-to-answer clause:\n%s", sys)
+				}
+			}
+		})
+	}
+}
