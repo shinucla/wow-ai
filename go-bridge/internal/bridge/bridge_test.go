@@ -423,28 +423,33 @@ func whisperJob(id int, text string) protocol.Job {
 	}
 }
 
-// The settings-UI personality dropdowns must reach the model's system prompt.
+// The settings-UI Reply style dropdowns are the whisper persona prompt. Choosing
+// another option replaces that trait in the prompt while the other defaults stay.
 func TestWhisperStyleReachesLLM(t *testing.T) {
 	fake := &fakeLLM{}
 	srv := fake.server()
 	defer srv.Close()
 	e, _ := newTestEngine(t, srv.URL)
 
-	e.Cfg.Modes.Whisper.Personality = "sarcastic"
-	e.Cfg.Modes.Whisper.Education = "phd"
+	e.Cfg.Modes.Whisper.Style = map[string]string{"personality": "sarcastic", "education": "phd"}
 	e.runJob(context.Background(), whisperJob(1, "hey"))
 
 	sys := fake.lastSystem()
 	if !strings.Contains(sys, "dry and sarcastic") || !strings.Contains(sys, "doctoral-level expert") {
-		t.Fatalf("whisper style did not reach the system prompt:\n%s", sys)
+		t.Fatalf("whisper style selections did not reach the system prompt:\n%s", sys)
 	}
-	if !strings.Contains(sys, "cocky alpha-male") {
-		t.Fatal("style must not replace the whisper persona")
+	if strings.Contains(sys, "cocky alpha-male") {
+		t.Fatal("the selected personality must replace the default whisper voice")
+	}
+	// Untouched fields still use their default persona options.
+	if !strings.Contains(sys, "ALL LOWERCASE") || !strings.Contains(sys, "NEVER let them figure out you are an AI") {
+		t.Fatalf("untouched whisper fields lost their default text:\n%s", sys)
 	}
 }
 
-// With the dropdowns left on Default, the prompt must carry no style block.
-func TestDefaultStyleLeavesPromptAlone(t *testing.T) {
+// With the dropdowns left on Default, the prompt is the built-in persona built
+// from the default options — no extra overlay block.
+func TestDefaultStyleUsesDefaultPersona(t *testing.T) {
 	fake := &fakeLLM{}
 	srv := fake.server()
 	defer srv.Close()
@@ -452,12 +457,16 @@ func TestDefaultStyleLeavesPromptAlone(t *testing.T) {
 
 	e.runJob(context.Background(), whisperJob(1, "hey"))
 
-	if sys := fake.lastSystem(); strings.Contains(sys, "Reply style for this character") {
-		t.Fatalf("default style should add nothing:\n%s", sys)
+	sys := fake.lastSystem()
+	if !strings.Contains(sys, "cocky alpha-male") || !strings.Contains(sys, "How to answer") {
+		t.Fatalf("default whisper persona missing:\n%s", sys)
+	}
+	if strings.Contains(sys, "Reply style for this character") {
+		t.Fatalf("default style should add no separate style block:\n%s", sys)
 	}
 }
 
-// The say collector must apply its own style selection.
+// The say collector must apply its own style selection and leave other traits.
 func TestSayStyleReachesLLM(t *testing.T) {
 	fake := &fakeLLM{}
 	srv := fake.server()
@@ -465,7 +474,7 @@ func TestSayStyleReachesLLM(t *testing.T) {
 	e, _ := newTestEngine(t, srv.URL)
 
 	e.Cfg.Modes.Say.ReplyChance = config.Int(100)
-	e.Cfg.Modes.Say.Personality = "witty"
+	e.Cfg.Modes.Say.Style = map[string]string{"personality": "witty"}
 	e.dispatch(context.Background(), sayJob(1, "what is the capital of France?"))
 	e.flushSay(context.Background())
 
@@ -473,8 +482,15 @@ func TestSayStyleReachesLLM(t *testing.T) {
 	for fake.calls() == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if sys := fake.lastSystem(); !strings.Contains(sys, "quick and witty") {
-		t.Fatalf("say style did not reach the system prompt:\n%s", sys)
+	sys := fake.lastSystem()
+	if !strings.Contains(sys, "quick and witty") {
+		t.Fatalf("say style selection did not reach the system prompt:\n%s", sys)
+	}
+	if strings.Contains(sys, "sharp, chill and a little sleep-deprived") {
+		t.Fatalf("say personality selection must replace the default personality:\n%s", sys)
+	}
+	if !strings.Contains(sys, "university PhD student") || !strings.Contains(sys, "go earn it") {
+		t.Fatalf("untouched say persona fields must stay:\n%s", sys)
 	}
 }
 

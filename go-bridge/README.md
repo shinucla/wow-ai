@@ -89,6 +89,10 @@ configured. Nothing in `config.json` is modified.
 
 Config is saved under `%AppData%\wow-ai-bridge\config.json` (file mode restricted). Override with `-config path.json` or env `WOW_AI_GO_CONFIG`.
 
+## Reply style and personas
+
+Whisper, party and say personas are built from Settings → the mode tab → **Reply style**. Each dropdown is one trait (role, format, personality, education, characteristics, slang, how to answer, reply rules, and so on). Every option maps to prompt sentences, and the defaults reproduce the built-in persona exactly. Changing a dropdown swaps only that field's prompt block. The choices are saved under `modes.<mode>.style` in `config.json`; old `personality`/`education`/`characteristics`/`slang` keys are migrated into it on load. The persona definitions live in `internal/protocol/personas.go`.
+
 ## Web search (optional)
 
 Settings → **LLM** → **Allow web search (tool calling)**. When enabled, the in-game assistant may call a `web_search` tool before it answers, so questions about current facts (stock prices, news, scores, patch notes) are looked up instead of guessed.

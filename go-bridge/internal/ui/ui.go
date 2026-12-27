@@ -236,23 +236,35 @@ func (a *App) handleInject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]interface{}{"ok": "injected", "id": id, "instance": inst, "mode": body.Mode})
 }
 
-// handleStyleOptions serves the personality/education/characteristics/slang catalogs
-// and the personas' built-in beliefs straight from the protocol package, so the UI
-// and the prompt builder can never disagree about what a key or a default means.
+type uiStyleOption struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+}
+
+type uiStyleField struct {
+	Key     string          `json:"key"`
+	Label   string          `json:"label"`
+	Options []uiStyleOption `json:"options"`
+}
+
+// handleStyleOptions serves the per-mode style-field catalogs straight from the
+// protocol package, so the UI and the prompt builder can never disagree about
+// which dropdowns exist, what their labels are, or what a key means. Prompt
+// clauses stay out of the response; the UI only needs keys and labels.
 func (a *App) handleStyleOptions(w http.ResponseWriter, r *http.Request) {
-	toJSON := func(list []protocol.StyleOption) []map[string]string {
-		out := make([]map[string]string, 0, len(list))
-		for _, o := range list {
-			out = append(out, map[string]string{"key": o.Key, "label": o.Label})
+	modes := map[string][]uiStyleField{}
+	for _, mode := range []string{"whisper", "party", "say"} {
+		fields := make([]uiStyleField, 0, len(protocol.PersonaFields(mode)))
+		for _, f := range protocol.PersonaFields(mode) {
+			opts := make([]uiStyleOption, 0, len(f.Options))
+			for _, o := range f.Options {
+				opts = append(opts, uiStyleOption{Key: o.Key, Label: o.Label})
+			}
+			fields = append(fields, uiStyleField{Key: f.Key, Label: f.Label, Options: opts})
 		}
-		return out
+		modes[mode] = fields
 	}
-	writeJSON(w, map[string]interface{}{
-		"personalities":   toJSON(protocol.Personalities),
-		"education":       toJSON(protocol.EducationLevels),
-		"characteristics": toJSON(protocol.Characteristics),
-		"slang":           toJSON(protocol.SlangLevels),
-	})
+	writeJSON(w, map[string]interface{}{"modes": modes})
 }
 
 func (a *App) handleProbe(w http.ResponseWriter, r *http.Request) {

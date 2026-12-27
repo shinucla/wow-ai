@@ -2,25 +2,17 @@ package protocol
 
 import "strings"
 
-// Style holds the per-mode persona tweaks chosen in the bridge settings UI.
-// An empty field means "leave that mode's built-in persona exactly as designed",
-// which keeps the hand-tuned whisper/party/say voices intact by default.
-//
-// The axes are deliberately different things:
-//   - Personality     = how the character comes across (tone, attitude)
-//   - EducationLevels = the register/vocabulary they speak in (how smart they read)
-//   - Characteristics = the behavioral tendency (what they notice and do)
-//   - SlangLevels     = how much casual slang/shorthand they use (how they type)
-//   - Rules           = the player's own instructions for the mode (see RulesClause)
+// Style holds the per-mode persona selections chosen in the bridge settings UI.
+// Selections maps each PersonaFields key (personality, education, slang, role,
+// ...) to an option key; a missing or empty key means that field's default
+// option. The default options together hold the built-in persona text, so a
+// zero Style still produces the same personas as before.
 type Style struct {
-	Personality     string
-	Education       string
-	Characteristics string
-	Slang           string
+	Selections map[string]string
 	// Rules is free text, one rule per line, typed into the mode tab's Rules box.
-	// It is the one field here that is instructional rather than tonal: it renders
-	// as "follow every reply" rules above the style block, and the persona's hard
-	// rules (output format, word limit, never sound like an AI) still outrank it.
+	// It is appended after the persona, so it shapes what the character says
+	// without changing the output format, the word limit, or the never-sound-like-
+	// an-AI rules.
 	Rules string
 	// MasterRules is the LLM tab's shared Rules box: it applies to every persona
 	// mode, and a mode's own Rules line that conflicts with one here wins.
@@ -91,15 +83,6 @@ var SlangLevels = []StyleOption{
 	{Key: "lots", Label: "A lot", Clause: "Use casual gaming slang freely, like a player typing fast in chat — but never stack it or force it."},
 }
 
-func lookupOption(opts []StyleOption, key string) string {
-	for _, o := range opts {
-		if o.Key == key {
-			return o.Clause
-		}
-	}
-	return ""
-}
-
 // BeliefsClause renders the shared beliefs-and-facts text as a prompt block, or ""
 // when the box is empty. One non-empty line becomes one bullet. It is reference
 // material: the character treats it as true and as its own views, but the Rules
@@ -123,38 +106,16 @@ func (s Style) BeliefsClause() string {
 		"the word target, or the rules about never sounding like an AI."
 }
 
-// IsZero reports whether no style tweak was chosen.
+// IsZero reports whether every style field is left on its default option and no
+// Rules or Beliefs text is set. The default options still produce the built-in
+// persona prompt; IsZero only matters for diagnostics and tests.
 func (s Style) IsZero() bool {
-	return s.Personality == "" && s.Education == "" && s.Characteristics == "" &&
-		s.Slang == "" && s.RulesClause() == "" && s.BeliefsClause() == ""
-}
-
-// Clause renders the chosen tweaks as an extra block for the system prompt.
-// It returns "" when nothing was chosen, so the prompt is byte-identical to the
-// original for anyone who leaves the dropdowns on Default.
-//
-// The block is explicit that it only changes tone: the persona's hard rules
-// (JSON format, length limit, never sounding like an AI) stay in charge.
-func (s Style) Clause() string {
-	var parts []string
-	if c := lookupOption(Personalities, s.Personality); c != "" {
-		parts = append(parts, "Personality: "+c)
+	for _, v := range s.Selections {
+		if strings.TrimSpace(v) != "" {
+			return false
+		}
 	}
-	if c := lookupOption(EducationLevels, s.Education); c != "" {
-		parts = append(parts, "Education level: "+c)
-	}
-	if c := lookupOption(Characteristics, s.Characteristics); c != "" {
-		parts = append(parts, "Characteristic: "+c)
-	}
-	if c := lookupOption(SlangLevels, s.Slang); c != "" {
-		parts = append(parts, "Slang level: "+c)
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return "Reply style for this character — this only adjusts tone and word choice. " +
-		"Every rule above still applies, including the output format, the length limit, and never sounding like an AI.\n- " +
-		strings.Join(parts, "\n- ")
+	return s.RulesClause() == "" && s.BeliefsClause() == ""
 }
 
 // ruleLines splits a Rules textarea into rules: one non-empty line each, with a

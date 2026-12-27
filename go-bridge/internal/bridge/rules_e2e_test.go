@@ -520,6 +520,7 @@ func isolateSayMode(cfg config.Config) config.Config {
 	cfg.Modes.Say.ReplyChance = config.Int(100)
 	cfg.Modes.Say.MinWords = config.Int(5)
 	cfg.Modes.Say.MaxWords = config.Int(16)
+	cfg.Modes.Say.Style = nil
 	cfg.Modes.Say.Personality = ""
 	cfg.Modes.Say.Education = ""
 	cfg.Modes.Say.Characteristics = ""

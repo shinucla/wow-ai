@@ -1,6 +1,12 @@
 package config
 
-import "testing"
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 // A config file written before the modes section existed must still enable every
 // mode: zero-value bools must not silently turn auto-reply off.
@@ -208,5 +214,113 @@ func TestMigrateLegacy(t *testing.T) {
 	var empty Config
 	if empty.migrateLegacy() {
 		t.Fatal("nothing to migrate should report false")
+	}
+}
+
+// Per-mode style dropdown selections live in one Style map per mode. The old
+// four keys are migrated into it once and cleared, with existing selections
+// winning if both are present.
+func TestStyleSelectionsAndLegacyMigration(t *testing.T) {
+	var c Config
+	c.ApplyDefaults()
+	if got := c.ModeStyleSelections("whisper"); len(got) != 0 {
+		t.Fatalf("a default config has no style selections, got %v", got)
+	}
+	if got := c.ModeStyleSelections("assist"); len(got) != 0 {
+		t.Fatalf("assist has no style selections, got %v", got)
+	}
+
+	c.Modes.Whisper.Style = map[string]string{"personality": "friendly"}
+	c.Modes.Whisper.Education = "phd"
+	c.Modes.Party.Style = map[string]string{"education": "masters"}
+	c.Modes.Party.Education = "college"
+	c.Modes.Party.Characteristics = "curious"
+	c.Modes.Say.Slang = "none"
+	c.Modes.Say.Style = map[string]string{"role": "group"}
+
+	if !c.migrateLegacyStyles() {
+		t.Fatal("legacy style keys should migrate")
+	}
+	if c.migrateLegacyStyles() {
+		t.Fatal("style migration must be idempotent")
+	}
+	if c.Modes.Whisper.Style["personality"] != "friendly" || c.Modes.Whisper.Style["education"] != "phd" {
+		t.Fatalf("whisper style = %v", c.Modes.Whisper.Style)
+	}
+	if c.Modes.Party.Style["education"] != "masters" || c.Modes.Party.Style["characteristics"] != "curious" {
+		t.Fatalf("party style (existing map entry must win) = %v", c.Modes.Party.Style)
+	}
+	if c.Modes.Say.Style["slang"] != "none" || c.Modes.Say.Style["role"] != "group" {
+		t.Fatalf("say style = %v", c.Modes.Say.Style)
+	}
+	if c.Modes.Whisper.Education != "" || c.Modes.Party.Education != "" ||
+		c.Modes.Party.Characteristics != "" || c.Modes.Say.Slang != "" {
+		t.Fatalf("deprecated style fields were not cleared: %+v", c.Modes)
+	}
+	if c.Modes.Whisper.Personality != "" || c.Modes.Say.Personality != "" {
+		t.Fatal("all legacy style fields must be cleared")
+	}
+
+	// ModeStyleSelections returns a copy that merges any unmigrated legacy key.
+	c.Modes.Whisper.Slang = "rare"
+	got := c.ModeStyleSelections("whisper")
+	if got["personality"] != "friendly" || got["slang"] != "rare" || got["education"] != "phd" {
+		t.Fatalf("merged whisper selections = %v", got)
+	}
+	got["personality"] = "changed"
+	if c.Modes.Whisper.Style["personality"] != "friendly" {
+		t.Fatal("ModeStyleSelections must not mutate the config map")
+	}
+}
+
+// An old config file loaded from disk is rewritten without the deprecated style
+// keys, keeping their selected values in the Style map.
+func TestLoadMigratesStyleKeys(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	raw := `{"modes":{"say":{"personality":"witty","slang":"none","rules":"be brief"},"whisper":{"education":"phd"}}}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WOW_AI_GO_CONFIG", path)
+	cfg, _, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.ModeStyleSelections("say")
+	if got["personality"] != "witty" || got["slang"] != "none" {
+		t.Fatalf("say selections after load = %v", got)
+	}
+	if cfg.ModeRules("say") != "be brief" {
+		t.Fatalf("say rules = %q", cfg.ModeRules("say"))
+	}
+	if cfg.ModeStyleSelections("whisper")["education"] != "phd" {
+		t.Fatalf("whisper selections after load = %v", cfg.ModeStyleSelections("whisper"))
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var onDisk struct {
+		Modes map[string]map[string]json.RawMessage `json:"modes"`
+	}
+	if err := json.Unmarshal(saved, &onDisk); err != nil {
+		t.Fatal(err)
+	}
+	sayRaw := onDisk.Modes["say"]
+	for _, stale := range []string{"personality", "slang", "education", "characteristics"} {
+		if _, ok := sayRaw[stale]; ok {
+			t.Fatalf("migrated config still has top-level deprecated key %q:\n%s", stale, saved)
+		}
+	}
+	var sayStyle map[string]string
+	if err := json.Unmarshal(sayRaw["style"], &sayStyle); err != nil {
+		t.Fatalf("style map missing from saved config: %v\n%s", err, saved)
+	}
+	if sayStyle["personality"] != "witty" || sayStyle["slang"] != "none" {
+		t.Fatalf("saved say style = %v", sayStyle)
+	}
+	if !strings.Contains(string(saved), `"style"`) {
+		t.Fatalf("migrated config should carry the style map:\n%s", saved)
 	}
 }

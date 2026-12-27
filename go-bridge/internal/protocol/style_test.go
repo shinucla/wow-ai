@@ -5,84 +5,296 @@ import (
 	"testing"
 )
 
-// A zero Style must leave every persona prompt byte-identical to the original.
-func TestZeroStyleAddsNothing(t *testing.T) {
-	for _, coach := range []Coach{CoachWhisper, CoachParty, CoachSay} {
+var personaModes = []Coach{CoachWhisper, CoachParty, CoachSay}
+
+// No selection means every field uses its default option. That default build
+// must reproduce the built-in personas that used to live as hardcoded strings.
+func TestZeroStyleReproducesDefaultPersonas(t *testing.T) {
+	for _, coach := range personaModes {
 		plain := SystemPrompt("", "", coach, Style{})
-		if strings.Contains(plain, "Reply style for this character") {
-			t.Fatalf("%s: zero style must not add a style block", coach)
+		if strings.TrimSpace(plain) == "" {
+			t.Fatalf("%s: default prompt is empty", coach)
 		}
-	}
-	if got := BudgetedSystemPrompt("", CoachSay, Style{}, Profile{}, 7); strings.Contains(got, "Reply style") {
-		t.Fatal("say: zero style must not add a style block")
+		if strings.Contains(plain, "Reply style for this character") {
+			t.Fatalf("%s: the old additive style block must be gone", coach)
+		}
+		if strings.Contains(plain, "{{") || strings.Contains(plain, "<no value>") {
+			t.Fatalf("%s: a template marker leaked into the prompt", coach)
+		}
+		// Explicit empty values and unknown keys also resolve to the defaults.
+		explicit := Style{Selections: map[string]string{"personality": "", "not_a_field": "whatever"}}
+		if got := SystemPrompt("", "", coach, explicit); got != plain {
+			t.Fatalf("%s: empty/unknown selections must behave like a zero Style", coach)
+		}
 	}
 	if !(Style{}).IsZero() {
 		t.Fatal("empty style should report IsZero")
 	}
-	if (Style{Personality: "witty"}).IsZero() {
-		t.Fatal("a set field must make IsZero false")
+	if (Style{Selections: map[string]string{"personality": "witty"}}).IsZero() {
+		t.Fatal("a selected option must make IsZero false")
 	}
 }
 
-// Chosen options must reach the prompt, without displacing the persona's rules.
-func TestStyleClauseReachesPrompt(t *testing.T) {
-	style := Style{Personality: "sarcastic", Education: "phd", Characteristics: "curious"}
-	got := SystemPrompt("", "", CoachSay, style)
-
-	if !strings.Contains(got, "Reply style for this character") {
-		t.Fatal("style block missing from the prompt")
+// Every default option together must still say everything the old hardcoded
+// personas said. These are the key lines users and tests rely on.
+func TestDefaultPersonaTextIsPreserved(t *testing.T) {
+	want := map[Coach][]string{
+		CoachWhisper: {
+			"You are replying to a whisper in World of Warcraft. You always reply",
+			`{"text":"short reply here"}`,
+			"smart, cocky alpha-male — short fuse, dismissive, sharp",
+			"plain simple English",
+			"Be creative every time",
+			"Every real whisper gets an answer",
+			"brush them off instead",
+			"ALL LOWERCASE",
+			"NEVER sound like customer service",
+			"NEVER let them figure out you are an AI",
+			"Get pissed off and deny it",
+		},
+		CoachParty: {
+			"You are replying in party chat in World of Warcraft",
+			"Never bother with raid chat or battleground chat",
+			`{"text":"short reply here"}`,
+			"composed and steady",
+			"warmer and more engaging",
+			"calm under pressure, not frantic, not try-hard",
+			"No cocky bully energy",
+			"informal, plain English, verbal",
+			"Sharp critical thinking",
+			"keeping /p alive",
+			"Be creative every time",
+			"Abbreviations/lowercase OK",
+			"Keep the thread going",
+			"gibberish",
+			"ALL LOWERCASE",
+			"slang-free plain words",
+			"composed but firm denial",
+		},
+		CoachSay: {
+			"You are speaking in /say chat in World of Warcraft",
+			`"1: Bob: ...", "2: Jane: ..."`,
+			`{"text":"short reply here"}`,
+			"university PhD student",
+			"quietly very knowledgeable",
+			"wear it lightly",
+			"friendly and quick, never a professor at a podium",
+			"fishing, hiking and movies",
+			"nobody hands you anything",
+			"zero patience for beggars",
+			"go earn it",
+			"make the player look smart and cool",
+			"Use a name only when it earns its place",
+			"Never invent or guess a name",
+			"When in doubt, say something",
+			"Gen-Z slang",
+			"1 line in 20",
+			"Never sound like an AI",
+			"let me know if",
+			"ALL LOWERCASE",
+			"Be factually accurate",
+		},
 	}
-	for _, want := range []string{"dry and sarcastic", "doctoral-level expert", "Be curious"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("style clause missing %q:\n%s", want, got)
+	for coach, lines := range want {
+		plain := SystemPrompt("", "", coach, Style{})
+		for _, line := range lines {
+			if !strings.Contains(plain, line) {
+				t.Fatalf("%s default prompt is missing %q:\n%s", coach, line, plain)
+			}
 		}
 	}
-	// The persona's own hard rules must survive a style tweak.
-	if !strings.Contains(got, "PhD student") || !strings.Contains(got, "Never sound like an AI") {
-		t.Fatal("style must not replace the persona rules")
+}
+
+// Fields are the dropdowns: each has a default option first (key "") and unique
+// non-empty keys for every alternative, and every option maps to prompt text.
+func TestPersonaFieldsAreWellFormed(t *testing.T) {
+	minFields := map[string]int{"whisper": 9, "party": 10, "say": 14}
+	for _, mode := range []string{"whisper", "party", "say"} {
+		fields := PersonaFields(mode)
+		if len(fields) < minFields[mode] {
+			t.Fatalf("%s: got %d fields, want at least %d", mode, len(fields), minFields[mode])
+		}
+		seenField := map[string]bool{}
+		for _, f := range fields {
+			if f.Key == "" || f.Label == "" {
+				t.Fatalf("%s: every field needs a key and label: %+v", mode, f)
+			}
+			if seenField[f.Key] {
+				t.Fatalf("%s: duplicate field key %q", mode, f.Key)
+			}
+			seenField[f.Key] = true
+			if len(f.Options) < 2 {
+				t.Fatalf("%s/%s: a dropdown needs a default and at least one alternative", mode, f.Key)
+			}
+			if f.Options[0].Key != "" {
+				t.Fatalf("%s/%s: first option must be the default (key \"\"), got %q", mode, f.Key, f.Options[0].Key)
+			}
+			seenOpt := map[string]bool{}
+			for _, o := range f.Options {
+				if seenOpt[o.Key] {
+					t.Fatalf("%s/%s: duplicate option key %q", mode, f.Key, o.Key)
+				}
+				seenOpt[o.Key] = true
+				if o.Label == "" || strings.TrimSpace(o.Clause) == "" {
+					t.Fatalf("%s/%s: option %q needs both a label and prompt sentences", mode, f.Key, o.Key)
+				}
+			}
+			// Unknown keys must fall back to the default clause, never an empty hole.
+			if got := f.Clause("definitely-not-real"); got != f.Options[0].Clause {
+				t.Fatalf("%s/%s: unknown option must resolve to the default clause", mode, f.Key)
+			}
+		}
+		for _, key := range []string{"personality", "education", "characteristics", "slang"} {
+			if !seenField[key] {
+				t.Fatalf("%s: missing field %q", mode, key)
+			}
+		}
 	}
-	if !strings.Contains(got, "only adjusts tone") {
-		t.Fatal("style block must state it only changes tone")
+	if fields := PersonaFields("assist"); len(fields) != 0 {
+		t.Fatalf("assist mode must not have persona fields, got %d", len(fields))
 	}
 }
 
-func TestStyleClauseIgnoresUnknownKeys(t *testing.T) {
-	got := SystemPrompt("", "", CoachWhisper, Style{Personality: "definitely-not-real"})
-	if strings.Contains(got, "Reply style for this character") {
-		t.Fatalf("an unknown key must be ignored, got:\n%s", got)
+// Selecting an option swaps that field's default sentences for the option's
+// sentences, and leaves the other persona traits in place.
+func TestOptionSelectionSwapsOnlyThatTrait(t *testing.T) {
+	// Say: personality swaps tone, keeps education, stance and guardrails.
+	say := SystemPrompt("", "", CoachSay, Style{Selections: map[string]string{"personality": "friendly"}})
+	if !strings.Contains(say, "warm and friendly") {
+		t.Fatalf("say friendly personality missing:\n%s", say)
+	}
+	if strings.Contains(say, "sharp, chill and a little sleep-deprived") {
+		t.Fatalf("selected personality must replace the default personality:\n%s", say)
+	}
+	for _, keep := range []string{"university PhD student", "go earn it", "Never sound like an AI", "fishing, hiking and movies"} {
+		if !strings.Contains(say, keep) {
+			t.Fatalf("changing personality must not remove %q:\n%s", keep, say)
+		}
+	}
+
+	// Say: changing education replaces the PhD background with the chosen level.
+	hs := SystemPrompt("", "", CoachSay, Style{Selections: map[string]string{"education": "highschool"}})
+	if !strings.Contains(hs, "plain, everyday words") {
+		t.Fatalf("say high-school education missing:\n%s", hs)
+	}
+	if strings.Contains(hs, "university PhD student") {
+		t.Fatalf("selected education must replace the default education:\n%s", hs)
+	}
+	if !strings.Contains(hs, "go earn it") || !strings.Contains(hs, "ALL LOWERCASE") {
+		t.Fatalf("education change must keep other traits:\n%s", hs)
+	}
+
+	// Whisper: the old personality key still selects, now by replacing the voice.
+	whisper := SystemPrompt("", "", CoachWhisper, Style{Selections: map[string]string{"personality": "sarcastic"}})
+	if !strings.Contains(whisper, "dry and sarcastic") {
+		t.Fatalf("whisper sarcastic personality missing:\n%s", whisper)
+	}
+	if strings.Contains(whisper, "cocky alpha-male") {
+		t.Fatalf("selected whisper personality must replace the default voice:\n%s", whisper)
+	}
+	if !strings.Contains(whisper, "How to answer") || !strings.Contains(whisper, "ALL LOWERCASE") {
+		t.Fatalf("whisper personality change must keep the rules:\n%s", whisper)
+	}
+
+	// Party: slang key none replaces the default and leaves the voice intact.
+	party := SystemPrompt("", "", CoachParty, Style{Selections: map[string]string{"slang": "none"}})
+	if !strings.Contains(party, "Never use slang") {
+		t.Fatalf("party slang none missing:\n%s", party)
+	}
+	if !strings.Contains(party, "composed and steady") || strings.Contains(party, "Abbreviations/lowercase OK") {
+		t.Fatalf("slang none must replace only the slang clause:\n%s", party)
 	}
 }
 
-func TestBudgetedSystemPromptKeepsBudgetWithStyle(t *testing.T) {
-	got := BudgetedSystemPrompt("", CoachSay, Style{Personality: "friendly"}, Profile{}, 6)
+func TestNewDropdownsChangeTheirOwnSections(t *testing.T) {
+	cases := []struct {
+		mode    Coach
+		sel     map[string]string
+		want    []string
+		notWant []string
+	}{
+		{CoachSay, map[string]string{"format": "line"},
+			[]string{"Respond with ONLY the line itself as plain text"}, []string{"Respond with ONLY one JSON object"}},
+		{CoachSay, map[string]string{"stance": "generous"},
+			[]string{"be generous and helpful"}, []string{"go earn it reality check"}},
+		{CoachSay, map[string]string{"interests": "gaming"},
+			[]string{"games, sci-fi and good coffee"}, []string{"fishing, hiking and movies"}},
+		{CoachSay, map[string]string{"reply_rules": "blunt"},
+			[]string{"a few words is almost always enough"}, []string{"A few words is usually best"}},
+		{CoachWhisper, map[string]string{"format": "line"},
+			[]string{"Respond with ONLY the line itself as plain text"}, []string{"Respond with ONLY one JSON object"}},
+		{CoachWhisper, map[string]string{"how_to_answer": "direct"},
+			[]string{"Give every real whisper a short, direct answer"}, []string{"brush them off instead"}},
+		{CoachWhisper, map[string]string{"role": "friend"},
+			[]string{"whisper from someone you know"}, []string{"You are replying to a whisper in World of Warcraft"}},
+		{CoachWhisper, map[string]string{"anti_ai": "dry"},
+			[]string{"dry, mocking disbelief"}, []string{"Get pissed off and deny it"}},
+		{CoachParty, map[string]string{"role": "casual"},
+			[]string{"Keep it light, friendly and useful for the group"}, []string{"Never bother with raid chat or battleground chat"}},
+		{CoachParty, map[string]string{"freshness": "steady"},
+			[]string{"keep a recognizable voice from reply to reply"}, []string{"Be creative every time"}},
+		{CoachParty, map[string]string{"slang": "none"},
+			[]string{"Never use slang"}, []string{"Abbreviations/lowercase OK"}},
+	}
+	for _, c := range cases {
+		got := SystemPrompt("", "", c.mode, Style{Selections: c.sel})
+		for _, w := range c.want {
+			if !strings.Contains(got, w) {
+				t.Fatalf("%s %v: missing %q:\n%s", c.mode, c.sel, w, got)
+			}
+		}
+		for _, nw := range c.notWant {
+			if strings.Contains(got, nw) {
+				t.Fatalf("%s %v: default text %q should have been replaced:\n%s", c.mode, c.sel, nw, got)
+			}
+		}
+	}
+}
+
+// The generic option catalogs still back the four main dropdowns and must stay
+// well formed: default first, unique keys, label and clause on every real option.
+func TestStyleCatalogsAreWellFormed(t *testing.T) {
+	for name, opts := range map[string][]StyleOption{
+		"personalities":   Personalities,
+		"education":       EducationLevels,
+		"characteristics": Characteristics,
+		"slang":           SlangLevels,
+	} {
+		if len(opts) == 0 || opts[0].Key != "" {
+			t.Fatalf("%s must offer a default option first", name)
+		}
+		seen := map[string]bool{}
+		for _, o := range opts {
+			if seen[o.Key] {
+				t.Fatalf("%s has a duplicate key %q", name, o.Key)
+			}
+			seen[o.Key] = true
+			if o.Key != "" && (o.Label == "" || o.Clause == "") {
+				t.Fatalf("%s: option %q needs both a label and a clause", name, o.Key)
+			}
+		}
+	}
+}
+
+func TestBudgetedSystemPromptKeepsBudgetWithSelections(t *testing.T) {
+	got := BudgetedSystemPrompt("", CoachSay, Style{Selections: map[string]string{"personality": "friendly"}}, Profile{}, 6)
 	if !strings.Contains(got, "aim for about 6 words") {
-		t.Fatal("word budget must survive a style tweak")
+		t.Fatal("word budget must survive a style selection")
 	}
 	if !strings.Contains(got, "warm and friendly") {
-		t.Fatal("style clause missing from the say prompt")
+		t.Fatal("friendly personality missing from the say prompt")
 	}
-}
-
-// The slang level bends word choice only, and reaches the prompt like the others.
-func TestSlangLevelReachesPrompt(t *testing.T) {
-	got := BudgetedSystemPrompt("", CoachParty, Style{Slang: "none"}, Profile{}, 0)
-	if !strings.Contains(got, "Slang level: Never use slang") {
-		t.Fatalf("slang level missing from the prompt:\n%s", got)
-	}
-	if !strings.Contains(got, "only adjusts tone and word choice") || !strings.Contains(got, "composed and steady") {
-		t.Fatal("slang must not displace the persona or its rules")
-	}
-	if (Style{Slang: "none"}).IsZero() {
-		t.Fatal("a set slang level must make IsZero false")
+	if !strings.Contains(got, "soft target, not a hard cut") {
+		t.Fatal("the word target must stay a soft rule")
 	}
 }
 
 // The player's own rules for a mode reach every persona prompt as instructions,
-// one per line, before the style block so the dropdowns can't outrank them.
+// after the persona, one per line.
 func TestRulesReachPrompt(t *testing.T) {
 	const rule = "do not repeat other players' words or meanings"
-	for _, coach := range []Coach{CoachWhisper, CoachParty, CoachSay} {
-		got := BudgetedSystemPrompt("", coach, Style{Rules: rule + "\n- keep it short"}, Profile{}, 9)
+	for _, coach := range personaModes {
+		got := BudgetedSystemPrompt("", coach, Style{Rules: rule + "\n- keep it short", Selections: map[string]string{}}, Profile{}, 9)
 		if !strings.Contains(got, "Rules for this mode") {
 			t.Fatalf("%s: rules block missing from the prompt:\n%s", coach, got)
 		}
@@ -100,16 +312,20 @@ func TestRulesReachPrompt(t *testing.T) {
 	}
 }
 
-// Rules come before the style block, so "every rule above still applies" holds.
-func TestRulesOutrankStyleBlock(t *testing.T) {
-	got := SystemPrompt("", "", CoachSay, Style{Rules: "never mention gold", Personality: "witty"})
+// Rules are appended after the persona prompt (so they can steer it), and still
+// come before profile and beliefs.
+func TestRulesFollowPersonaAndOutrankSelections(t *testing.T) {
+	got := SystemPrompt("", "", CoachSay, Style{
+		Selections: map[string]string{"personality": "witty"},
+		Rules:      "never mention gold",
+	})
+	iPersona := strings.Index(got, "quick and witty")
 	iRules := strings.Index(got, "Rules for this mode")
-	iStyle := strings.Index(got, "Reply style for this character")
-	if iRules < 0 || iStyle < 0 {
-		t.Fatalf("both blocks should be present:\n%s", got)
+	if iPersona < 0 || iRules < 0 {
+		t.Fatalf("both persona selection and rules should be present:\n%s", got)
 	}
-	if iRules > iStyle {
-		t.Fatal("rules must be rendered before the style block")
+	if iPersona > iRules {
+		t.Fatal("the persona selection must come before the rules block")
 	}
 	if !strings.Contains(got, "never change the output format") {
 		t.Fatal("rules block must say the output format and word limit still apply")
@@ -180,7 +396,7 @@ func TestMasterRulesAloneAndPrecedenceWording(t *testing.T) {
 // on top of each persona (including say's built-in stance), never replacing it.
 func TestSharedBeliefsReachEveryPersona(t *testing.T) {
 	const beliefs = "gold has no value on this server\n- totems win fights"
-	for _, coach := range []Coach{CoachWhisper, CoachParty, CoachSay} {
+	for _, coach := range personaModes {
 		plain := SystemPrompt("", "", coach, Style{})
 		if strings.Contains(plain, "Beliefs and facts the player holds") {
 			t.Fatalf("%s: an empty beliefs box must add no block", coach)
@@ -206,7 +422,7 @@ func TestSharedBeliefsReachEveryPersona(t *testing.T) {
 	}
 	say := SystemPrompt("", "", CoachSay, Style{Beliefs: "gold has no value"})
 	if !strings.Contains(say, "What you believe: nobody hands you anything") || !strings.Contains(say, "go earn it") {
-		t.Fatal("say's built-in beliefs must survive alongside the shared ones")
+		t.Fatal("say's default stance must survive alongside the shared beliefs")
 	}
 
 	// Beliefs sit after the profile, so profile facts are not displaced.
@@ -220,29 +436,5 @@ func TestSharedBeliefsReachEveryPersona(t *testing.T) {
 	}
 	if (Style{Beliefs: "gold is worthless"}).IsZero() {
 		t.Fatal("a set beliefs block must make IsZero false")
-	}
-}
-
-// The dropdown catalogs must stay in sync with the clauses they advertise.
-func TestStyleCatalogsAreWellFormed(t *testing.T) {
-	for name, opts := range map[string][]StyleOption{
-		"personalities":   Personalities,
-		"education":       EducationLevels,
-		"characteristics": Characteristics,
-		"slang":           SlangLevels,
-	} {
-		if len(opts) == 0 || opts[0].Key != "" {
-			t.Fatalf("%s must offer a default option first", name)
-		}
-		seen := map[string]bool{}
-		for _, o := range opts {
-			if seen[o.Key] {
-				t.Fatalf("%s has a duplicate key %q", name, o.Key)
-			}
-			seen[o.Key] = true
-			if o.Key != "" && (o.Label == "" || o.Clause == "") {
-				t.Fatalf("%s: option %q needs both a label and a clause", name, o.Key)
-			}
-		}
 	}
 }

@@ -975,18 +975,15 @@ func (e *Engine) enforceReply(ctx context.Context, coach protocol.Coach, incomin
 	return second, true
 }
 
-// styleFor turns the settings-UI dropdowns and the Rules box for a mode into a
-// protocol.Style.
+// styleFor turns the settings-UI Reply style dropdowns and the Rules box for a
+// mode into a protocol.Style. The dropdowns are the whole persona prompt; the
+// Rules and shared boxes are appended on top.
 func styleFor(cfg config.Config, mode string) protocol.Style {
-	personality, education, characteristics, slang := cfg.ModeStyle(mode)
 	return protocol.Style{
-		Personality:     personality,
-		Education:       education,
-		Characteristics: characteristics,
-		Slang:           slang,
-		Rules:           cfg.ModeRules(mode),
-		MasterRules:     cfg.Rules,
-		Beliefs:         cfg.Beliefs,
+		Selections:  cfg.ModeStyleSelections(mode),
+		Rules:       cfg.ModeRules(mode),
+		MasterRules: cfg.Rules,
+		Beliefs:     cfg.Beliefs,
 	}
 }
 
@@ -999,26 +996,24 @@ func profileFor(cfg config.Config) protocol.Profile {
 	}
 }
 
-// describeStyle is a compact "personality/education/characteristics/slang/rules"
-// string for the debug log, so "why did it talk like that?" is answerable from the
-// log (and "are my rules even reaching the model?" too).
+// describeStyle is a compact "field=option ... rules=set" string for the debug
+// log, so "why did it talk like that?" is answerable from the log (and "are my
+// rules even reaching the model?" too). Default options are omitted.
 func describeStyle(cfg config.Config, mode string) string {
 	s := styleFor(cfg, mode)
-	if s.IsZero() {
+	parts := make([]string, 0, len(s.Selections)+1)
+	for _, f := range protocol.PersonaFields(mode) {
+		if v := s.Selections[f.Key]; v != "" {
+			parts = append(parts, f.Key+"="+v)
+		}
+	}
+	if s.RulesClause() != "" {
+		parts = append(parts, "rules=set")
+	}
+	if len(parts) == 0 {
 		return "default"
 	}
-	part := func(label, key string) string {
-		if key == "" {
-			return label + "=default"
-		}
-		return label + "=" + key
-	}
-	rules := "rules=default"
-	if s.RulesClause() != "" {
-		rules = "rules=set"
-	}
-	return part("p", s.Personality) + " " + part("e", s.Education) + " " + part("c", s.Characteristics) +
-		" " + part("s", s.Slang) + " " + rules
+	return strings.Join(parts, " ")
 }
 
 // logGame writes one UI line: [HH:MM:SS] [chat|whisper|party] [from|to] game: <raw>

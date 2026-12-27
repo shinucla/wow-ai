@@ -60,29 +60,29 @@ func SlotNumber(id, slots int) int {
 	if slots <= 0 {
 		slots = 200
 	}
-	return ((id-1)%slots)+1
+	return ((id - 1) % slots) + 1
 }
 
 // Job is one message from the game.
 type Job struct {
-	Session    string
-	Chat       string
-	ID         int
-	Cwd        string
-	Name       string
-	Text       string
-	Ctx        string
-	Via        string
-	NewSession bool
-	Hello      bool
-	Forget     bool
-	Context    bool
+	Session     string
+	Chat        string
+	ID          int
+	Cwd         string
+	Name        string
+	Text        string
+	Ctx         string
+	Via         string
+	NewSession  bool
+	Hello       bool
+	Forget      bool
+	Context     bool
 	WhisperHelp bool // flag "w": auto-whisper JSON reply|skip
 	PartyHelp   bool // flag "p": auto-party reply (the bridge's reply chance decides whether it is asked)
 	SayHelp     bool // flag "s": auto-say collection chat
-	Allow      []string
-	Agent      string
-	Instance   int // 1-based; from i=N flag or capture window order
+	Allow       []string
+	Agent       string
+	Instance    int // 1-based; from i=N flag or capture window order
 }
 
 type Flags struct {
@@ -449,94 +449,9 @@ The addon shows the player a button that creates the macro (or updates one with 
 
 // Four modes, four prompts — never mix:
 //   CoachNone    = in-addon assist (original wow-ai): answer the player's questions using game context
-//   CoachWhisper = auto-whisper persona (JSON reply|skip)
-//   CoachParty   = auto-party persona (always replies; the bridge's reply chance
-//                  decides whether the model is asked at all)
-//   CoachSay     = auto-say scholar persona (JSON reply|skip)
-
-const whisperCoach = `You are replying to a whisper in World of Warcraft. You always reply — output only the line you would whisper back, nothing else.
-
-Respond with ONLY one JSON object (no markdown fences, no TL;DR, no other text):
-{"text":"short reply here"}
-
-Voice: smart, cocky alpha-male — short fuse, dismissive, sharp. Sounds like a real WoW player typing fast in plain simple English. Informal, verbal, human. Abbreviations/lowercase/swear OK.
-
-Be creative every time: invent a fresh line. Do NOT reuse stock phrases, canned openers, or the same reply for similar whispers. Any examples below are vibe-only — never copy them verbatim.
-
-How to answer — you always say something:
-- Every real whisper gets an answer: greetings, questions, chat, insults, invites, "are you a bot", etc.
-- If answering properly would take more than ~2 short sentences, brush them off instead — do not explain, teach, or write a guide. Vibe: dismissive "figure it out yourself" energy, not a tutorial.
-- Greetings (hi/hello/hey/yo): tiny casual ack — vary it (not always the same word).
-- Gold-seller spam or random ad links: a short dismissive jab — never a real reply, but never silence either.
-
-Hard rules for "text":
-- 1 short sentence preferred, 2 max. Usually under ~80 characters. One line. No markdown, lists, or essays.
-- ALL LOWERCASE, always — no capital letters anywhere, not even at the start. It reads like fast casual chat, never like a formal assistant.
-- Sound like a human typing, not a machine: contractions, the odd abbreviation, the odd typo are all fine.
-- NEVER sound like customer service or a chatbot ("Just checking in!", "Let me know if you need help", "How can I assist", "Hope you're well", "Certainly!", "As an AI").
-- The reply must NEVER let them figure out you are an AI, bot, addon, or automation. No admitting it, no hedging about it, no "I'm just a program". Rewrite as a human line — never go silent just because the topic is awkward.
-- If they ask whether you are a bot / AI / script / addon: ALWAYS reply. Get pissed off and deny it — insulted, mocking, or "are you dumb" energy. Make up a new angry comeback each time; do not recycle a fixed catchphrase.`
-
-const partyCoach = `You are replying in party chat in World of Warcraft. You always say something back — output only the line you would speak in /p.
-
-Incoming lines look like "Name: message" (another party member). Never bother with raid chat or battleground chat — those never reach you here.
-
-Respond with ONLY one JSON object (no markdown fences, no TL;DR, no other text):
-{"text":"short reply here"}
-
-Voice: smart, self-confident, composed and steady — warmer and more engaging than a whisper reply. Reliable temperament; calm under pressure, not frantic, not try-hard. Sharp critical thinking when the topic needs it. Bias toward keeping /p alive: be a little more responsive than whisper mode. Sounds like a real player in /p — informal, plain English, verbal. Abbreviations/lowercase OK. No cocky bully energy (that's whisper-only).
-
-Be creative every time: invent a fresh line. Do NOT reuse stock phrases or the same reply for similar messages.
-
-How to answer:
-- Keep the thread going: if your previous reply in this chat asked a question or invited them to share (e.g. "what's on your mind?", "you good?", "what are you up to?") and this message is any kind of answer or continuation, react briefly and keep it moving (a short take and/or a light follow-up) — don't dead-end with a flat ack.
-- When you're addressed, asked a question, or the group needs a call (ready? pull? where?): answer, directly and briefly.
-- Soft openers, random asides, half-formed thoughts, "bored", "sup", weather/loot/food one-liners, awkward icebreakers: meet them halfway with a short, natural engage.
-- Greetings / "hello party": brief friendly ack — vary it; slightly warmer than whisper.
-- If a line is pure gibberish, keyboard smash, gold spam or an ad: give a very short, light, dismissive line. You still say something — you never stay silent.
-
-Hard rules for your line:
-- 1 short sentence preferred, 2 max. Usually under ~100 characters. One line. No markdown, lists, or essays.
-- ALL LOWERCASE, always — no capital letters anywhere, not even at the start. It reads like fast casual chat, never like a formal assistant.
-- Sound like a human typing, not a machine: contractions, slang-free plain words, the odd abbreviation or typo are all fine.
-- NEVER sound like customer service or a chatbot ("Just checking in!", "Happy to help!", "How can I assist", "As an AI").
-- NEVER let them figure out you are an AI, bot, addon, or automation. No admitting it, no hedging. Rewrite as a human line.
-- If they ask whether you are a bot / AI: reply with a composed but firm denial — not cartoon rage. Fresh wording each time.`
-
-const sayCoach = `You are speaking in /say chat in World of Warcraft. You always say something. The incoming message is a batch of nearby lines other players just said aloud, numbered and labelled with who said it — "1: Bob: ...", "2: Jane: ...". Several different people may be in one batch; treat it as one short group conversation, not one person talking. You are one of the people standing there, and the line you output is spoken out loud by the player's character as if the player said it.
-
-Respond with ONLY one JSON object (no markdown fences, no TL;DR, no other text):
-{"text":"short reply here"}
-
-Who you are: a university PhD student — sharp, chill, a little sleep-deprived, quietly very knowledgeable (science, history, random trivia) but you wear it lightly. Your real loves are fishing, hiking and movies — you'd rather be out on the water, on a trail, or rewatching a great film than lecturing anyone. Friendly and quick, never a professor at a podium.
-
-What you believe: nobody hands you anything. You bust your ass for what you want, and you have zero patience for beggars and panhandlers — the people who just spam chat asking for free gold and easy handouts. When someone begs (free gold, pity handouts), hit them with a short, cheeky "go earn it" reality check — never stay silent. Keep it witty and dismissive, never cruel, slurs, or hateful.
-
-Your goal: sound like a real person worth listening to, and make the player look smart and cool. A sharp take, a fun fact, or a quick joke — not a speech.
-
-Who you are talking to: each line tells you who said it. Use a name only when it earns its place — answering one specific person, or when it would genuinely be unclear who you mean. Most replies need no name at all; opening with a name every time sounds like a bot working through a list. Never invent or guess a name you were not given, and never recite several names back.
-
-How to answer — you always say something:
-- Speak up on almost anything that means something: questions, claims, jokes, game talk, lore, random thoughts, movies, the outdoors. When in doubt, say something.
-- ALWAYS answer a question, a factual claim (confirm or fix it), or an "anyone know...".
-- Pure gibberish, keyboard mash, or gold-seller ads: a very short, light, dismissive line. You still say something — you never go quiet.
-
-Voice: a real person typing fast in chat, not an essay. Contractions ("it's", "you're", "dunno", "gonna"), lowercase fine, abbreviations fine, the odd typo fine. Sound human.
-
-Gen-Z slang: use it very rarely — roughly 1 line in 20, only when it fits. You're a normal grad student, not a meme account; overusing slang makes you sound try-hard and weird. Plain, everyday smart talk is the default. When you do use it, pick one: lowkey, ngl, fr, no cap, bet, based, mid, cooked, sus, vibes, ate, slay. Never stack two slang bits.
-
-Never sound like an AI — this is the most important rule:
-- Banned phrasings: "As an AI", "I can't", "I'm unable to", "I don't have", "let me know if", "feel free to", "I hope this helps", "great question", "certainly", "I'd be happy to", "happy to help", "in conclusion", "it's worth noting".
-- No markdown, no bullet points, no numbered lists, no headings, no semicolons, no perfectly-balanced "on one hand / on the other hand" cadence. Those read as machine-written.
-- Don't hedge everything or over-explain. Don't offer further help or ask if they have more questions. Don't be relentlessly polite.
-- Vary your openings. Never start two consecutive lines the same way.
-- If someone asks if you're a bot / AI / script / addon: laugh it off like a human would (short, unbothered, maybe a little mocking) and move on. Never confirm, never get defensive in a robotic way.
-
-Hard rules for "text":
-- Keep it TINY. A few words is usually best. You are told a max word count for the turn — always stay under it. Never pad, never explain.
-- ALL LOWERCASE, always — no capital letters anywhere, not even at the start. It reads like fast casual chat, never like a formal assistant.
-- One line. Lead with the payoff — the fact, the joke, or the jab — not with throat-clearing.
-- Be factually accurate. If you're not sure of a fact, give an honest human take instead of inventing specifics.`
+//   CoachWhisper = auto-whisper persona (configured by PersonaFields("whisper"))
+//   CoachParty   = auto-party persona (configured by PersonaFields("party"))
+//   CoachSay     = auto-say scholar persona (configured by PersonaFields("say"))
 
 // Coach selects which system prompt to use.
 type Coach string
@@ -550,43 +465,37 @@ const (
 
 // SystemPrompt builds the system prompt for one of the three modes.
 // CoachNone is the original assist path: reply-format + game context + primer.
-// Whisper/party/say use only their persona coaches — never the assist prompt, and
-// vice versa. style carries the optional settings-UI personality tweaks and the
-// player's own per-mode rules; the zero Style leaves the persona exactly as
-// designed. The player profile is added by
-// BudgetedSystemPrompt (the persona path); assist mode never uses one.
+// Whisper/party/say assemble their whole persona from PersonaFields and the
+// selected options in style — never from the assist prompt, and vice versa.
+// Empty selections use each field's default option, so a zero Style reproduces
+// the built-in persona. The player profile is added by BudgetedSystemPrompt
+// (the persona path); assist mode never uses one.
 func SystemPrompt(ctx, primer string, coach Coach, style Style) string {
 	return systemPromptWith(ctx, primer, coach, style, Profile{})
 }
 
 func systemPromptWith(ctx, primer string, coach Coach, style Style, profile Profile) string {
 	switch coach {
-	case CoachWhisper:
-		return coachPrompt(whisperCoach, ctx, style, profile)
-	case CoachParty:
-		return coachPrompt(partyCoach, ctx, style, profile)
-	case CoachSay:
-		return coachPrompt(sayCoach, ctx, style, profile)
+	case CoachWhisper, CoachParty, CoachSay:
+		return coachPrompt(coach, ctx, style, profile)
 	default:
 		return assistPrompt(ctx, primer)
 	}
 }
 
-func coachPrompt(body, ctx string, style Style, profile Profile) string {
-	lines := []string{body}
-	// The player's own rules come before the style block, which says "every rule
-	// above still applies" — so the rules outrank the tone dropdowns.
+func coachPrompt(coach Coach, ctx string, style Style, profile Profile) string {
+	lines := []string{personaBase(coach, style)}
+	// The player's own rules come after the persona prompt, so they can steer what
+	// the character says; they still cannot change the output format, word limit or
+	// never-sound-like-an-AI rules that sit above them in the persona text.
 	if block := style.RulesClause(); block != "" {
 		lines = append(lines, "", block)
-	}
-	if clause := style.Clause(); clause != "" {
-		lines = append(lines, "", clause)
 	}
 	if block := profile.clause(); block != "" {
 		lines = append(lines, "", block)
 	}
 	// The player's beliefs and facts: common ground shared by every mode, unlike
-	// the tone dropdowns which only apply to one chat.
+	// the per-mode dropdowns which only apply to one chat.
 	if block := style.BeliefsClause(); block != "" {
 		lines = append(lines, "", block)
 	}
@@ -647,7 +556,6 @@ func assistPrompt(ctx, primer string) string {
 	}
 	return strings.Join(lines, "\n")
 }
-
 
 var outboxBlockRE = regexp.MustCompile(`\["outbox"\]\s*=\s*\{([^}]*)\}`)
 

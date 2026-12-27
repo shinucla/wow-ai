@@ -68,26 +68,32 @@ type ModesConfig struct {
 // MinWords/MaxWords bound the reply length; a random budget in that range is
 // sent to the model each turn as a soft target (never a client-side clip).
 //
-// Personality/Education/Characteristics are optional style keys (see
-// protocol.Personalities and friends). Empty means "persona as designed".
+// Style maps a persona style-field key (personality, education, slang, role,
+// ...) to the chosen option key from protocol.PersonaFields(mode). A missing or
+// empty entry uses that field's default option, which reproduces the built-in
+// persona. The per-mode Rules box is the player's own free-text rules, one per
+// line — e.g. "do not repeat other players' words or meanings". It reaches the
+// model as instructions, so it shapes every reply; empty means no extra rules.
 //
-// Rules is the player's own free-text rules for the mode, one per line — e.g.
-// "do not repeat other players' words or meanings". It reaches the model as
-// instructions, so it shapes every reply; empty means no extra rules.
+// Personality/Education/Characteristics/Slang are deprecated: old config.json
+// files had them as additive tweaks. Load migrates them into Style and clears
+// them so new saves write only the Style map.
 //
 // The legacy per-mode enforcement fields below are only read by the migration in
 // Load (old config.json files had them per mode). New saves write the single
 // Config.Enforce block instead, and the fields are cleared so they disappear.
 type ModeConfig struct {
-	Enabled         *bool  `json:"enabled"`
-	ReplyChance     *int   `json:"replyChance"`
-	MinWords        *int   `json:"minWords"`
-	MaxWords        *int   `json:"maxWords"`
-	Personality     string `json:"personality"`
-	Education       string `json:"education"`
-	Characteristics string `json:"characteristics"`
-	Slang           string `json:"slang"`
-	Rules           string `json:"rules"`
+	Enabled     *bool             `json:"enabled"`
+	ReplyChance *int              `json:"replyChance"`
+	MinWords    *int              `json:"minWords"`
+	MaxWords    *int              `json:"maxWords"`
+	Style       map[string]string `json:"style,omitempty"`
+	Rules       string            `json:"rules"`
+	// Deprecated style keys: migrated into Style by Load.
+	Personality     string `json:"personality,omitempty"`
+	Education       string `json:"education,omitempty"`
+	Characteristics string `json:"characteristics,omitempty"`
+	Slang           string `json:"slang,omitempty"`
 	EnforceNoRepeat *bool  `json:"enforceNoRepeat,omitempty"` // deprecated: migrated to enforce
 	RepeatMaxPct    *int   `json:"repeatMaxPct,omitempty"`    // deprecated
 	Banned          string `json:"banned,omitempty"`          // deprecated
@@ -97,16 +103,18 @@ type ModeConfig struct {
 
 // SayModeConfig tunes the surrounding-/say collector.
 type SayModeConfig struct {
-	Enabled         *bool  `json:"enabled"`        // answer collected /say at all
-	ReplyChance     *int   `json:"replyChance"`    // percent of batches that get answered (0..100)
-	CollectSeconds  *int   `json:"collectSeconds"` // how long to gather lines before deciding
-	MinWords        *int   `json:"minWords"`       // shortest say reply
-	MaxWords        *int   `json:"maxWords"`       // longest say reply
-	Personality     string `json:"personality"`
-	Education       string `json:"education"`
-	Characteristics string `json:"characteristics"`
-	Slang           string `json:"slang"`
-	Rules           string `json:"rules"`             // player's own per-line rules for /say mode
+	Enabled        *bool             `json:"enabled"`        // answer collected /say at all
+	ReplyChance    *int              `json:"replyChance"`    // percent of batches that get answered (0..100)
+	CollectSeconds *int              `json:"collectSeconds"` // how long to gather lines before deciding
+	MinWords       *int              `json:"minWords"`       // shortest say reply
+	MaxWords       *int              `json:"maxWords"`       // longest say reply
+	Style          map[string]string `json:"style,omitempty"`
+	Rules          string            `json:"rules"` // player's own per-line rules for /say mode
+	// Deprecated style keys: migrated into Style by Load.
+	Personality     string `json:"personality,omitempty"`
+	Education       string `json:"education,omitempty"`
+	Characteristics string `json:"characteristics,omitempty"`
+	Slang           string `json:"slang,omitempty"`
 	Beliefs         string `json:"beliefs,omitempty"` // deprecated: migrated to the top-level beliefs
 	// Deprecated per-mode enforcement fields: migrated to Config.Enforce by Load.
 	EnforceNoRepeat *bool  `json:"enforceNoRepeat,omitempty"`
@@ -224,9 +232,14 @@ func Load() (Config, string, error) {
 		return cfg, path, err
 	}
 	cfg.ApplyDefaults()
-	// Old configs carried enforcement settings per mode; fold them into the single
-	// block and rewrite the file once so the deprecated keys disappear.
-	if cfg.migrateLegacy() {
+	// Old configs carried enforcement settings per mode and style tweaks as four
+	// separate keys; fold them into the shared blocks and rewrite the file once so
+	// the deprecated keys disappear.
+	changed := cfg.migrateLegacy()
+	if cfg.migrateLegacyStyles() {
+		changed = true
+	}
+	if changed {
 		_ = cfg.Save(path)
 	}
 	return cfg, path, nil
@@ -347,21 +360,80 @@ func (c Config) ModeEnabled(mode string) bool {
 	return true
 }
 
-// ModeStyle returns the chosen personality/education/characteristics/slang keys for
-// a persona mode ("whisper", "party", "say"). Empty strings mean "as designed".
-func (c Config) ModeStyle(mode string) (personality, education, characteristics, slang string) {
+// ModeStyleSelections returns the chosen style-field options for a persona mode
+// ("whisper", "party", "say"). A missing or empty entry means that field's
+// default option. The deprecated four style keys are merged in as a fallback so
+// a config built in memory (or not yet migrated) still selects them.
+func (c Config) ModeStyleSelections(mode string) map[string]string {
+	out := map[string]string{}
+	add := func(style map[string]string, legacy map[string]string) {
+		for k, v := range style {
+			if v != "" {
+				out[k] = v
+			}
+		}
+		for k, v := range legacy {
+			if v != "" && out[k] == "" {
+				out[k] = v
+			}
+		}
+	}
 	switch mode {
 	case "whisper":
 		m := c.Modes.Whisper
-		return m.Personality, m.Education, m.Characteristics, m.Slang
+		add(m.Style, map[string]string{
+			"personality": m.Personality, "education": m.Education,
+			"characteristics": m.Characteristics, "slang": m.Slang,
+		})
 	case "party":
 		m := c.Modes.Party
-		return m.Personality, m.Education, m.Characteristics, m.Slang
+		add(m.Style, map[string]string{
+			"personality": m.Personality, "education": m.Education,
+			"characteristics": m.Characteristics, "slang": m.Slang,
+		})
 	case "say":
 		m := c.Modes.Say
-		return m.Personality, m.Education, m.Characteristics, m.Slang
+		add(m.Style, map[string]string{
+			"personality": m.Personality, "education": m.Education,
+			"characteristics": m.Characteristics, "slang": m.Slang,
+		})
 	}
-	return "", "", "", ""
+	return out
+}
+
+// migrateLegacyStyles moves the old four style fields into the Style map and
+// clears them, so a migrated config uses one uniform shape. Existing Style map
+// entries win; the deprecated keys are dropped either way.
+func (c *Config) migrateLegacyStyles() bool {
+	changed := false
+	move := func(style *map[string]string, legacy map[string]*string) {
+		for key, p := range legacy {
+			if *p == "" {
+				continue
+			}
+			if *style == nil {
+				*style = map[string]string{}
+			}
+			if (*style)[key] == "" {
+				(*style)[key] = *p
+			}
+			*p = ""
+			changed = true
+		}
+	}
+	move(&c.Modes.Whisper.Style, map[string]*string{
+		"personality": &c.Modes.Whisper.Personality, "education": &c.Modes.Whisper.Education,
+		"characteristics": &c.Modes.Whisper.Characteristics, "slang": &c.Modes.Whisper.Slang,
+	})
+	move(&c.Modes.Party.Style, map[string]*string{
+		"personality": &c.Modes.Party.Personality, "education": &c.Modes.Party.Education,
+		"characteristics": &c.Modes.Party.Characteristics, "slang": &c.Modes.Party.Slang,
+	})
+	move(&c.Modes.Say.Style, map[string]*string{
+		"personality": &c.Modes.Say.Personality, "education": &c.Modes.Say.Education,
+		"characteristics": &c.Modes.Say.Characteristics, "slang": &c.Modes.Say.Slang,
+	})
+	return changed
 }
 
 // ModeRules returns the player's own free-text rules for a persona mode

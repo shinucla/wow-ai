@@ -78,6 +78,7 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!DOCTYPE html>
   .section-title { margin: 1.25rem 0 0.5rem; font-size: 0.95rem; color: var(--text); }
   .section-title:first-child { margin-top: 0; }
   .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 0.85rem; }
+  .style-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 0.85rem; }
   .check-row {
     display: flex; align-items: center; gap: 0.55rem; flex-direction: row;
     color: var(--text); font-size: 0.9rem;
@@ -253,22 +254,9 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!DOCTYPE html>
           <textarea name="whisperRules" id="whisperRules" rows="3" placeholder="do not repeat other players' words or meanings"></textarea>
         </label>
         <p class="hint">Optional, one rule per line. These go into every whisper prompt as instructions the model must follow, on top of the persona — so they shape how each reply comes back. They can't change the output format or the word budget.</p>
-        <div class="section-title">Reply style</div>
-        <div class="two-col">
-          <label>Personality
-            <select id="whisperPersonality"></select>
-          </label>
-          <label>Education level
-            <select id="whisperEducation"></select>
-          </label>
-        </div>
-        <label>Characteristics
-          <select id="whisperCharacteristics"></select>
-        </label>
-        <label>Slang level
-          <select id="whisperSlang"></select>
-        </label>
-        <p class="hint">Optional. These only bend tone and word choice — the persona's rules, the length limit, and the &quot;never sound like an AI&quot; rule all still apply. Leave them on Default to keep the voice exactly as designed.</p>
+        <div class="section-title">Reply style (the persona)</div>
+        <div class="style-fields" id="whisperStyleFields"></div>
+        <p class="hint">These dropdowns build the whisper persona prompt. Each option maps to prompt sentences. Defaults reproduce the built-in persona exactly; change any dropdown to swap that trait.</p>
       </div>
     </section>
 
@@ -297,22 +285,9 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!DOCTYPE html>
           <textarea name="partyRules" id="partyRules" rows="3" placeholder="do not repeat other players' words or meanings"></textarea>
         </label>
         <p class="hint">Optional, one rule per line. These go into every party prompt as instructions the model must follow, on top of the persona — so they shape how each reply comes back. They can't change the output format or the word budget.</p>
-        <div class="section-title">Reply style</div>
-        <div class="two-col">
-          <label>Personality
-            <select id="partyPersonality"></select>
-          </label>
-          <label>Education level
-            <select id="partyEducation"></select>
-          </label>
-        </div>
-        <label>Characteristics
-          <select id="partyCharacteristics"></select>
-        </label>
-        <label>Slang level
-          <select id="partySlang"></select>
-        </label>
-        <p class="hint">Optional. These only bend tone and word choice — the persona's rules, the length limit, and the &quot;never sound like an AI&quot; rule all still apply. Leave them on Default to keep the voice exactly as designed.</p>
+        <div class="section-title">Reply style (the persona)</div>
+        <div class="style-fields" id="partyStyleFields"></div>
+        <p class="hint">These dropdowns build the party persona prompt. Each option maps to prompt sentences. Defaults reproduce the built-in persona exactly; change any dropdown to swap that trait.</p>
       </div>
     </section>
 
@@ -346,22 +321,9 @@ var pageTmpl = template.Must(template.New("page").Parse(`<!DOCTYPE html>
           <textarea name="sayRules" id="sayRules" rows="3" placeholder="do not repeat other players' words or meanings"></textarea>
         </label>
         <p class="hint">Optional, one rule per line. These go into every /say prompt as instructions the model must follow, on top of the persona — so they shape how each line comes back. They can't change the output format or the word budget.</p>
-        <div class="section-title">Reply style</div>
-        <div class="two-col">
-          <label>Personality
-            <select id="sayPersonality"></select>
-          </label>
-          <label>Education level
-            <select id="sayEducation"></select>
-          </label>
-        </div>
-        <label>Characteristics
-          <select id="sayCharacteristics"></select>
-        </label>
-        <label>Slang level
-          <select id="saySlang"></select>
-        </label>
-        <p class="hint">Optional. These only bend tone and word choice — the persona's rules, the word budget, and the &quot;never sound like an AI&quot; rule all still apply. Leave them on Default to keep the voice exactly as designed.</p>
+        <div class="section-title">Reply style (the persona)</div>
+        <div class="style-fields" id="sayStyleFields"></div>
+        <p class="hint">These dropdowns build the /say persona prompt. Each option maps to prompt sentences. Defaults reproduce the built-in persona exactly; change any dropdown to swap that trait. The word budget is still sent every turn and the bridge still forces one lowercase line.</p>
       </div>
     </section>
 
@@ -436,50 +398,68 @@ function applyProviderPreset(force) {
 }
 $('provider').onchange = () => applyProviderPreset(false);
 
-// The personality/education/characteristics dropdowns are filled from the same
-// Go catalogs the prompt builder uses, so labels can never drift from behaviour.
+// Each mode's Reply style dropdowns are built from the same Go style-field
+// catalogs the prompt builder uses, so labels and fields can never drift from
+// behaviour. Adding a field in protocol.PersonaFields adds a dropdown here.
 const STYLE_MODES = ['whisper', 'party', 'say'];
-const STYLE_FIELDS = [['Personality', 'personalities'], ['Education', 'education'], ['Characteristics', 'characteristics'], ['Slang', 'slang']];
+let STYLE_SPEC = {};
+
+function styleSelectId(mode, field) {
+  return mode + 'Style_' + field;
+}
 
 async function fillStyleSelects() {
-  let opts;
+  let spec;
   try {
-    opts = await (await fetch('/api/style-options')).json();
+    spec = await (await fetch('/api/style-options')).json();
   } catch (_) {
     return;
   }
+  STYLE_SPEC = spec.modes || {};
   for (const mode of STYLE_MODES) {
-    for (const [field, key] of STYLE_FIELDS) {
-      const sel = $(mode + field);
-      if (!sel) continue;
-      sel.innerHTML = '';
-      for (const o of (opts[key] || [])) {
+    const box = $(mode + 'StyleFields');
+    if (!box) continue;
+    box.innerHTML = '';
+    for (const f of (STYLE_SPEC[mode] || [])) {
+      const label = document.createElement('label');
+      label.textContent = f.label;
+      const sel = document.createElement('select');
+      sel.id = styleSelectId(mode, f.key);
+      sel.dataset.field = f.key;
+      for (const o of (f.options || [])) {
         const opt = document.createElement('option');
         opt.value = o.key;
         opt.textContent = o.label;
         sel.appendChild(opt);
       }
+      label.appendChild(sel);
+      box.appendChild(label);
     }
   }
 }
 
 function readStyle(mode) {
-  const s = {
-    personality: $(mode + 'Personality').value,
-    education: $(mode + 'Education').value,
-    characteristics: $(mode + 'Characteristics').value,
-    slang: $(mode + 'Slang').value,
-    rules: $(mode + 'Rules').value,
-  };
-  return s;
+  const style = {};
+  for (const f of (STYLE_SPEC[mode] || [])) {
+    const sel = $(styleSelectId(mode, f.key));
+    // Empty option = default; leave it out so config.json stays small.
+    if (sel && sel.value) style[f.key] = sel.value;
+  }
+  return { style, rules: $(mode + 'Rules').value };
 }
 
 function applyStyle(mode, s) {
   const m = s || {};
-  $(mode + 'Personality').value = m.personality || '';
-  $(mode + 'Education').value = m.education || '';
-  $(mode + 'Characteristics').value = m.characteristics || '';
-  $(mode + 'Slang').value = m.slang || '';
+  const picked = m.style || {};
+  for (const f of (STYLE_SPEC[mode] || [])) {
+    const sel = $(styleSelectId(mode, f.key));
+    if (!sel) continue;
+    // New saves use m.style; old config files may still carry the four legacy
+    // keys at the mode level until the server migrates them.
+    const val = picked[f.key] != null ? picked[f.key] : (m[f.key] || '');
+    sel.value = val;
+    if (sel.selectedIndex < 0) sel.value = ''; // unknown key falls back to default
+  }
   $(mode + 'Rules').value = m.rules || '';
 }
 
